@@ -43,6 +43,7 @@ class GeminiTextAgent(
         userMessage: String,
         history: List<ChatMessage> = emptyList(),
         systemInstruction: String? = null,
+        thinkingLevel: String? = "medium",
         imageAttachment: ImageAttachment? = null,
         toolDispatcher: AgentToolDispatcher? = null,
         maxSteps: Int = 10,
@@ -119,33 +120,66 @@ class GeminiTextAgent(
         }
 
         val toolTraces = mutableListOf<ToolTraceItem>()
+        var activeThinkingLevel = thinkingLevel?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it != "off" }
 
         for (step in 0 until maxSteps.coerceAtLeast(1)) {
-            val requestBodyObj = buildJsonObject {
-                put("contents", JsonArray(contents))
-                if (effectiveSystemInstruction != null) {
-                    put(
-                        "systemInstruction",
-                        buildJsonObject {
-                            put(
-                                "parts",
-                                buildJsonArray {
-                                    add(buildJsonObject { put("text", effectiveSystemInstruction) })
-                                }
-                            )
-                        }
-                    )
+            fun buildPayload(level: String?): String {
+                val requestBodyObj = buildJsonObject {
+                    put("contents", JsonArray(contents))
+                    if (effectiveSystemInstruction != null) {
+                        put(
+                            "systemInstruction",
+                            buildJsonObject {
+                                put(
+                                    "parts",
+                                    buildJsonArray {
+                                        add(buildJsonObject { put("text", effectiveSystemInstruction) })
+                                    }
+                                )
+                            }
+                        )
+                    }
+                    if (level != null) {
+                        put(
+                            "generationConfig",
+                            buildJsonObject {
+                                put(
+                                    "thinkingConfig",
+                                    buildJsonObject {
+                                        put("thinkingLevel", level)
+                                    }
+                                )
+                            }
+                        )
+                    }
+                    if (toolsJson != null) {
+                        put("tools", toolsJson)
+                    }
                 }
-                if (toolsJson != null) {
-                    put("tools", toolsJson)
-                }
+                return json.encodeToString(requestBodyObj)
             }
 
-            val responseJson = postGenerateContent(
-                endpoint = endpoint,
-                apiKey = trimmedKey,
-                payload = json.encodeToString(requestBodyObj),
-            )
+            val responseJson = try {
+                postGenerateContent(
+                    endpoint = endpoint,
+                    apiKey = trimmedKey,
+                    payload = buildPayload(activeThinkingLevel),
+                )
+            } catch (e: GeminiApiException) {
+                val msgLower = e.message.orEmpty().lowercase()
+                if (e.statusCode == 400 && activeThinkingLevel != null &&
+                    (msgLower.contains("thinking") || msgLower.contains("thinking_level") || msgLower.contains("thinkinglevel"))
+                ) {
+                    activeThinkingLevel = null
+                    postGenerateContent(
+                        endpoint = endpoint,
+                        apiKey = trimmedKey,
+                        payload = buildPayload(null),
+                    )
+                } else {
+                    throw e
+                }
+            }
 
             val candidate = responseJson["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
                 ?: throw GeminiApiException("Gemini returned no candidates")

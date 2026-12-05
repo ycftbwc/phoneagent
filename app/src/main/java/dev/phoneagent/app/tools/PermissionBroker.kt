@@ -1,10 +1,17 @@
 package dev.phoneagent.app.tools
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import dev.phoneagent.app.MainActivity
+import dev.phoneagent.app.PhoneAgentApplication
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,6 +26,7 @@ enum class SpecialPermissionKind {
     ACCESSIBILITY,
     NOTIFICATION_LISTENER,
     SHIZUKU,
+    OVERLAY,
 }
 
 data class PermissionPromptRequest(
@@ -46,6 +54,8 @@ class PermissionBroker(private val context: Context) {
     }
 
     fun canWriteSettings(): Boolean = Settings.System.canWrite(context)
+
+    fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(context)
 
     suspend fun requestRuntimePermissions(
         permissions: List<String>,
@@ -90,11 +100,52 @@ class PermissionBroker(private val context: Context) {
         val deferred = CompletableDeferred<Boolean>()
         waiters[request.id] = deferred
         _pendingPrompts.value = _pendingPrompts.value + request
+        val inForeground = (context.applicationContext as? PhoneAgentApplication)?.isAppInForeground ?: true
+        if (!inForeground) {
+            postPermissionNotification(request)
+        }
         val result = withTimeoutOrNull(timeoutMs) { deferred.await() } ?: false
         if (!result) {
             _pendingPrompts.value = _pendingPrompts.value.filterNot { it.id == request.id }
             waiters.remove(request.id)
         }
         return result
+    }
+
+    private fun postPermissionNotification(request: PermissionPromptRequest) {
+        runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (nm.getNotificationChannel(PERM_CHANNEL_ID) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(
+                        PERM_CHANNEL_ID,
+                        "PhoneAgent Action Prompts",
+                        NotificationManager.IMPORTANCE_HIGH,
+                    )
+                )
+            }
+            val intent = Intent(context, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            val pi = PendingIntent.getActivity(
+                context,
+                request.id.hashCode(),
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val notif = NotificationCompat.Builder(context, PERM_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("PhoneAgent needs permission: ${request.title}")
+                .setContentText(request.rationale)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+            nm.notify(request.id.hashCode(), notif)
+        }
+    }
+
+    private companion object {
+        const val PERM_CHANNEL_ID = "phoneagent_prompts"
     }
 }

@@ -155,6 +155,10 @@ class GeminiTextAgentTest {
         assertEquals("test-secret-key", req1.getHeader("x-goog-api-key"))
         assertFalse(req1.path.orEmpty().contains("test-secret-key"))
         assertTrue(req1.path.orEmpty().endsWith("/v1beta/models/gemini-flash-lite-latest:generateContent"))
+        val req1Body = json.parseToJsonElement(req1.body.readUtf8()).jsonObject
+        val req1Thinking = req1Body["generationConfig"]!!.jsonObject["thinkingConfig"]!!
+            .jsonObject["thinkingLevel"]!!.jsonPrimitive.content
+        assertEquals("medium", req1Thinking)
 
         val req2 = server.takeRequest()
         val req2Body = json.parseToJsonElement(req2.body.readUtf8()).jsonObject
@@ -250,6 +254,34 @@ class GeminiTextAgentTest {
             assertFalse("Forbidden key $key in setup", setup.containsKey(key))
             assertFalse("Forbidden key $key in generationConfig", genConfig.containsKey(key))
         }
+    }
+
+    @Test
+    fun liveVoiceClient_extendedThinkingConfiguresNonBlockingToolsAndThinkingConfig() {
+        val liveClient = GeminiLiveVoiceClient(client, wsBaseUrl = "wss://generativelanguage.googleapis.com")
+        val setupJsonText = liveClient.buildSetupJson(
+            model = "gemini-3.8-live-extended-thinking",
+            voiceName = "Kore",
+            systemInstruction = "Think carefully.",
+            toolDeclarations = listOf(
+                ToolDeclarationSpec(
+                    name = "run_shell",
+                    description = "Run shell command",
+                    parametersSchema = buildJsonObject { put("type", "OBJECT") },
+                )
+            ),
+            thinkingLevel = "MEDIUM",
+        )
+
+        val setup = json.parseToJsonElement(setupJsonText).jsonObject["setup"]!!.jsonObject
+        assertEquals("models/gemini-3.8-live-extended-thinking", setup["model"]!!.jsonPrimitive.content)
+
+        val genConfig = setup["generationConfig"]!!.jsonObject
+        val thinkingLevel = genConfig["thinkingConfig"]!!.jsonObject["thinkingLevel"]!!.jsonPrimitive.content
+        assertEquals("MEDIUM", thinkingLevel)
+
+        val fnDecl = setup["tools"]!!.jsonArray[0].jsonObject["functionDeclarations"]!!.jsonArray[0].jsonObject
+        assertEquals("NON_BLOCKING", fnDecl["behavior"]!!.jsonPrimitive.content)
     }
 
     @Test

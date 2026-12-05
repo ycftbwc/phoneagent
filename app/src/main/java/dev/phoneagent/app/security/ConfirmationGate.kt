@@ -23,7 +23,9 @@ enum class ConfirmationDecision {
     DENY,
 }
 
-class ConfirmationGate {
+class ConfirmationGate(
+    private val onPromptEnqueued: ((ConfirmationRequest) -> Unit)? = null,
+) {
 
     private data class PendingEntry(
         val request: ConfirmationRequest,
@@ -107,6 +109,7 @@ class ConfirmationGate {
             )
             _pendingRequests.value = pendingEntries.values.map { it.request }
         }
+        onPromptEnqueued?.invoke(request)
 
         return try {
             deferred.await()

@@ -38,7 +38,9 @@ enum class VoiceOutputRoute(val label: String) {
 @Serializable
 data class AgentSettings(
     val textModel: String = DEFAULT_TEXT_MODEL,
+    val textThinkingLevel: String = DEFAULT_TEXT_THINKING_LEVEL,
     val liveModel: String = DEFAULT_LIVE_MODEL,
+    val liveThinkingLevel: String = DEFAULT_LIVE_THINKING_LEVEL,
     val voiceName: String = "Kore",
     val securityMode: SecurityMode = SecurityMode.ASK_RISKY,
     val privilegePreference: PrivilegePreference = PrivilegePreference.AUTO_SHIZUKU_FIRST,
@@ -49,6 +51,8 @@ data class AgentSettings(
 ) {
     companion object {
         const val DEFAULT_TEXT_MODEL = "gemini-flash-lite-latest"
+        const val DEFAULT_TEXT_THINKING_LEVEL = "medium"
         const val DEFAULT_LIVE_MODEL = "gemini-3.8-live"
+        const val DEFAULT_LIVE_THINKING_LEVEL = "LOW"
     }
 }

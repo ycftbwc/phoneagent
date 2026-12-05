@@ -173,6 +173,7 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
                     userMessage = trimmed,
                     history = historySnapshot,
                     systemInstruction = systemInstruction,
+                    thinkingLevel = activeSettings.textThinkingLevel,
                     toolDispatcher = container.toolRegistry,
                     onToolStart = { toolName ->
                         _uiState.update { it.copy(activeToolName = toolName) }
@@ -265,6 +266,21 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
                     textModel = textModel.trim().ifBlank { AgentSettings.DEFAULT_TEXT_MODEL },
                     liveModel = liveModel.trim().ifBlank { AgentSettings.DEFAULT_LIVE_MODEL },
                     voiceName = voiceName.trim().ifBlank { "Kore" },
+                )
+            }
+        }
+    }
+
+    fun updateThinkingLevels(textThinkingLevel: String, liveThinkingLevel: String) {
+        viewModelScope.launch {
+            container.settingsRepository.update {
+                it.copy(
+                    textThinkingLevel = textThinkingLevel.trim().ifBlank {
+                        AgentSettings.DEFAULT_TEXT_THINKING_LEVEL
+                    },
+                    liveThinkingLevel = liveThinkingLevel.trim().ifBlank {
+                        AgentSettings.DEFAULT_LIVE_THINKING_LEVEL
+                    },
                 )
             }
         }

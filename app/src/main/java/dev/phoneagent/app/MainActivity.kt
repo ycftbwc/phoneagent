@@ -14,8 +14,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.History
@@ -126,6 +132,9 @@ private fun PhoneAgentRoot(
                     nm?.isNotificationPolicyAccessGranted == true
                 }
 
+                SpecialPermissionKind.OVERLAY ->
+                    Settings.canDrawOverlays(context)
+
                 SpecialPermissionKind.ACCESSIBILITY,
                 SpecialPermissionKind.NOTIFICATION_LISTENER,
                 SpecialPermissionKind.SHIZUKU,
@@ -177,16 +186,28 @@ private fun PhoneAgentRoot(
                 viewModel.resolvePermissionPrompt(prompt.id, true)
             }
 
+            SpecialPermissionKind.OVERLAY -> {
+                activePermissionPrompt = prompt
+                val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
+                    data = Uri.parse("package:${context.packageName}")
+                }
+                specialSettingsLauncher.launch(intent)
+            }
+
             null -> {
                 viewModel.resolvePermissionPrompt(prompt.id, false)
             }
         }
     }
 
+    val density = LocalDensity.current
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .systemBarsPadding(),
+            .systemBarsPadding()
+            .imePadding(),
     ) {
         if (!settings.onboarded) {
             OnboardingScreen(
@@ -210,34 +231,38 @@ private fun PhoneAgentRoot(
                 containerColor = MidnightBg,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 bottomBar = {
-                    NavigationBar(
-                        containerColor = MidnightSurface,
-                    ) {
-                        AgentTab.entries.forEach { tab ->
-                            val selected = currentTab == tab
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { currentTab = tab },
-                                icon = {
-                                    Icon(
-                                        imageVector = tab.icon,
-                                        contentDescription = tab.label,
-                                    )
-                                },
-                                label = {
-                                    Text(
-                                        text = tab.label,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    )
-                                },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = CyanAccent,
-                                    selectedTextColor = CyanAccent,
-                                    indicatorColor = MidnightCard,
-                                    unselectedIconColor = TextSecondary,
-                                    unselectedTextColor = TextSecondary,
-                                ),
-                            )
+                    if (!isImeVisible) {
+                        NavigationBar(
+                            containerColor = MidnightSurface,
+                            modifier = Modifier.heightIn(min = 76.dp),
+                        ) {
+                            AgentTab.entries.forEach { tab ->
+                                val selected = currentTab == tab
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { currentTab = tab },
+                                    icon = {
+                                        Icon(
+                                            imageVector = tab.icon,
+                                            contentDescription = tab.label,
+                                            modifier = Modifier.size(26.dp),
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = tab.label,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        )
+                                    },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = CyanAccent,
+                                        selectedTextColor = CyanAccent,
+                                        indicatorColor = MidnightCard,
+                                        unselectedIconColor = TextSecondary,
+                                        unselectedTextColor = TextSecondary,
+                                    ),
+                                )
+                            }
                         }
                     }
                 },
@@ -286,6 +311,9 @@ private fun PhoneAgentRoot(
                         onClearApiKey = { viewModel.clearApiKey() },
                         onUpdateModels = { textModel, liveModel, voiceName ->
                             viewModel.updateModels(textModel, liveModel, voiceName)
+                        },
+                        onUpdateThinkingLevels = { textLevel, liveLevel ->
+                            viewModel.updateThinkingLevels(textLevel, liveLevel)
                         },
                         onUpdatePrivilegePreference = { pref ->
                             viewModel.updatePrivilegePreference(pref)

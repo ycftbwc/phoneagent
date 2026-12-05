@@ -1,6 +1,7 @@
 package dev.phoneagent.app.ui.screens
 
 import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -84,7 +85,9 @@ import dev.phoneagent.app.ui.theme.TextPrimary
 import dev.phoneagent.app.ui.theme.TextSecondary
 
 private val TEXT_MODEL_PRESETS = listOf("gemini-flash-lite-latest", "gemini-3.8-flash")
-private val LIVE_MODEL_PRESETS = listOf("gemini-3.8-live", "gemini-3.8-live-extended-thinking")
+private val TEXT_THINKING_PRESETS = listOf("minimal", "low", "medium", "high")
+private val LIVE_MODEL_PRESETS = listOf("gemini-3.8-live", "gemini-3.8-live-extended-thinking", "gemini-4-live")
+private val LIVE_THINKING_PRESETS = listOf("LOW", "MEDIUM", "HIGH")
 private val VOICE_NAME_PRESETS = listOf("Kore", "Puck", "Charon", "Aoede", "Fenrir")
 
 @Composable
@@ -96,6 +99,7 @@ fun SettingsScreen(
     onSaveAndTestApiKey: (String) -> Unit,
     onClearApiKey: () -> Unit,
     onUpdateModels: (String, String, String) -> Unit,
+    onUpdateThinkingLevels: (String, String) -> Unit,
     onUpdatePrivilegePreference: (PrivilegePreference) -> Unit,
     onRefreshPrivileges: () -> Unit,
     onRequestShizuku: () -> Unit,
@@ -260,6 +264,19 @@ fun SettingsScreen(
             )
 
             Text(
+                text = "Text Thinking Level (Flash Lite & Flash)",
+                style = MaterialTheme.typography.labelMedium,
+                color = TextSecondary,
+            )
+            PresetChipRow(
+                presets = TEXT_THINKING_PRESETS,
+                selected = settings.textThinkingLevel,
+                onSelect = { level ->
+                    onUpdateThinkingLevels(level, settings.liveThinkingLevel)
+                },
+            )
+
+            Text(
                 text = "Live Voice Model",
                 style = MaterialTheme.typography.labelMedium,
                 color = TextSecondary,
@@ -280,6 +297,19 @@ fun SettingsScreen(
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 colors = fieldColors(),
+            )
+
+            Text(
+                text = "Live Extended Thinking Level",
+                style = MaterialTheme.typography.labelMedium,
+                color = TextSecondary,
+            )
+            PresetChipRow(
+                presets = LIVE_THINKING_PRESETS,
+                selected = settings.liveThinkingLevel,
+                onSelect = { level ->
+                    onUpdateThinkingLevels(settings.textThinkingLevel, level)
+                },
             )
 
             Text(
@@ -407,7 +437,7 @@ fun SettingsScreen(
                     },
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 52.dp),
+                        .heightIn(min = 54.dp),
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, MidnightBorder),
                 ) {
@@ -419,6 +449,34 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Notifications")
                 }
+            }
+
+            OutlinedButton(
+                onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
+                                data = Uri.parse("package:${context.packageName}")
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        )
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 54.dp),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, MidnightBorder),
+            ) {
+                val overlayGranted = Settings.canDrawOverlays(context)
+                Text(
+                    text = if (overlayGranted) {
+                        "Display Over Other Apps: Enabled (Background launches OK)"
+                    } else {
+                        "Enable Display Over Other Apps (for Background Launches)"
+                    },
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
 
@@ -607,16 +665,16 @@ private fun PresetChipRow(
                     if (isSelected) CyanAccent else MidnightBorder,
                 ),
                 modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .heightIn(min = 54.dp)
+                    .clip(RoundedCornerShape(14.dp))
                     .clickable { onSelect(item) },
             ) {
                 Text(
                     text = item,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodyLarge,
                     color = if (isSelected) CyanAccent else TextPrimary,
                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                 )
             }
         }
@@ -636,8 +694,8 @@ private fun RadioRow(
         border = BorderStroke(1.dp, if (selected) CyanAccent else MidnightBorder),
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 52.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .heightIn(min = 58.dp)
+            .clip(RoundedCornerShape(16.dp))
             .clickable { onClick() },
     ) {
         Row(

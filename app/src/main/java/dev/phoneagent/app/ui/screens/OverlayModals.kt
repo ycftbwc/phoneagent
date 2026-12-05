@@ -184,13 +184,13 @@ fun ConfirmationModal(
 
                 Spacer(modifier = Modifier.height(4.dp))
 
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Button(
                         onClick = { onDecision(ConfirmationDecision.ALLOW_ONCE) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 54.dp),
-                        shape = RoundedCornerShape(14.dp),
+                            .heightIn(min = 58.dp),
+                        shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = CyanAccent,
                             contentColor = Color(0xFF041421),
@@ -203,39 +203,36 @@ fun ConfirmationModal(
                         )
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    OutlinedButton(
+                        onClick = { onDecision(ConfirmationDecision.ALLOW_SESSION) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, EmeraldSafe.copy(alpha = 0.65f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = EmeraldSafe),
                     ) {
-                        OutlinedButton(
-                            onClick = { onDecision(ConfirmationDecision.DENY) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 52.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, RoseRisk.copy(alpha = 0.7f)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = RoseRisk),
-                        ) {
-                            Text(
-                                text = "Deny",
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
+                        Text(
+                            text = "Allow for Session",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
 
-                        OutlinedButton(
-                            onClick = { onDecision(ConfirmationDecision.ALLOW_SESSION) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 52.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, EmeraldSafe.copy(alpha = 0.65f)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = EmeraldSafe),
-                        ) {
-                            Text(
-                                text = "Allow Session",
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
+                    OutlinedButton(
+                        onClick = { onDecision(ConfirmationDecision.DENY) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 58.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, RoseRisk.copy(alpha = 0.75f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = RoseRisk),
+                    ) {
+                        Text(
+                            text = "Deny",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                 }
             }

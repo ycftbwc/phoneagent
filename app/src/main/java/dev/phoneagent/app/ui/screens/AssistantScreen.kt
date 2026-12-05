@@ -11,11 +11,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -104,6 +107,7 @@ fun AssistantScreen(
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
+    val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
     LaunchedEffect(uiState.messages.size, uiState.isBusy) {
         if (uiState.messages.isNotEmpty()) {
@@ -156,54 +160,12 @@ fun AssistantScreen(
                 if (uiState.messages.isNotEmpty()) {
                     IconButton(
                         onClick = onClearChat,
-                        modifier = Modifier.size(48.dp),
+                        modifier = Modifier.size(52.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.DeleteOutline,
                             contentDescription = "Clear chat",
                             tint = TextSecondary,
-                        )
-                    }
-                }
-            }
-        }
-
-        // Commuter Quick Actions strip
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            COMMUTER_QUICK_ACTIONS.forEach { action ->
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MidnightCard,
-                    border = BorderStroke(1.dp, MidnightBorder),
-                    modifier = Modifier
-                        .heightIn(min = 52.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable(enabled = !uiState.isBusy) {
-                            onSendMessage(action.prompt)
-                        },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Bolt,
-                            contentDescription = null,
-                            tint = CyanAccent,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = action.label,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextPrimary,
-                            fontWeight = FontWeight.SemiBold,
                         )
                     }
                 }
@@ -294,6 +256,50 @@ fun AssistantScreen(
             }
         }
 
+        // Thumb-zone Commuter Quick Actions (hidden while keyboard is open so typing has max space)
+        if (!isImeVisible) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                COMMUTER_QUICK_ACTIONS.forEach { action ->
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MidnightCard,
+                        border = BorderStroke(1.dp, MidnightBorder),
+                        modifier = Modifier
+                            .heightIn(min = 56.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable(enabled = !uiState.isBusy) {
+                                onSendMessage(action.prompt)
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bolt,
+                                contentDescription = null,
+                                tint = CyanAccent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = action.label,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Thumb-zone composer
         Surface(
             color = MidnightSurface,
@@ -305,15 +311,15 @@ fun AssistantScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     color = MidnightCard,
                     border = BorderStroke(1.dp, CyanAccent.copy(alpha = 0.45f)),
                     modifier = Modifier
-                        .size(54.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                        .size(58.dp)
+                        .clip(RoundedCornerShape(18.dp))
                         .clickable { onNavigateToVoice() },
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -321,7 +327,7 @@ fun AssistantScreen(
                             imageVector = Icons.Rounded.Mic,
                             contentDescription = "Open Voice Live",
                             tint = CyanAccent,
-                            modifier = Modifier.size(26.dp),
+                            modifier = Modifier.size(28.dp),
                         )
                     }
                 }
@@ -331,12 +337,13 @@ fun AssistantScreen(
                     onValueChange = { inputText = it },
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 54.dp, max = 140.dp),
+                        .heightIn(min = 58.dp, max = 180.dp),
                     placeholder = {
                         Text("Ask PhoneAgent...", color = TextSecondary)
                     },
-                    maxLines = 4,
-                    shape = RoundedCornerShape(16.dp),
+                    minLines = 1,
+                    maxLines = 6,
+                    shape = RoundedCornerShape(18.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = CyanAccent,
                         unfocusedBorderColor = MidnightBorder,
@@ -349,11 +356,11 @@ fun AssistantScreen(
 
                 val canSend = inputText.isNotBlank() && !uiState.isBusy
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     color = if (canSend) CyanAccent else MidnightCard,
                     modifier = Modifier
-                        .size(54.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                        .size(58.dp)
+                        .clip(RoundedCornerShape(18.dp))
                         .clickable(enabled = canSend) {
                             val toSend = inputText
                             inputText = ""
@@ -365,7 +372,7 @@ fun AssistantScreen(
                             imageVector = Icons.AutoMirrored.Rounded.Send,
                             contentDescription = "Send",
                             tint = if (canSend) Color(0xFF041421) else TextSecondary,
-                            modifier = Modifier.size(24.dp),
+                            modifier = Modifier.size(26.dp),
                         )
                     }
                 }

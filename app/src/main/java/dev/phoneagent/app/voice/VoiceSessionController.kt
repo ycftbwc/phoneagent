@@ -32,6 +32,7 @@ data class VoiceUiState(
     val pushToTalkPressed: Boolean = false,
     val micLevel: Float = 0f,
     val assistantSpeaking: Boolean = false,
+    val assistantThinking: Boolean = false,
     val liveUserTranscript: String = "",
     val liveAssistantTranscript: String = "",
     val lastToolNote: String = "",
@@ -53,6 +54,11 @@ class VoiceSessionController(
 
     private val _state = MutableStateFlow(VoiceUiState())
     val state: StateFlow<VoiceUiState> = _state.asStateFlow()
+
+    // Reset transcript bubbles cleanly across turn boundaries instead of appending forever.
+    private var assistantTurnEnded = true
+    private var userTurnEnded = true
+    private var interactionInProgress = false
 
     fun startSession() {
         val apiKey = apiKeyProvider()?.trim().orEmpty()
@@ -80,6 +86,9 @@ class VoiceSessionController(
         )
         audioEngine.setMuted(false)
 
+        assistantTurnEnded = true
+        userTurnEnded = true
+        interactionInProgress = false
         _state.value = VoiceUiState(connectionState = VoiceConnectionState.CONNECTING)
 
         val svcIntent = Intent(context, VoiceAgentService::class.java).apply {
@@ -104,6 +113,7 @@ class VoiceSessionController(
             systemInstruction = systemPrompt,
             toolDispatcher = toolDispatcher,
             scope = scope,
+            thinkingLevel = settings.liveThinkingLevel,
         )
     }
 
@@ -112,6 +122,9 @@ class VoiceSessionController(
         eventJob = null
         audioEngine.stop()
         liveClient.disconnect()
+        assistantTurnEnded = true
+        userTurnEnded = true
+        interactionInProgress = false
         _state.value = VoiceUiState(connectionState = VoiceConnectionState.IDLE)
         context.stopService(Intent(context, VoiceAgentService::class.java))
     }
@@ -143,6 +156,14 @@ class VoiceSessionController(
 
     fun sendQuickText(text: String) {
         if (_state.value.connectionState == VoiceConnectionState.LIVE) {
+            userTurnEnded = true
+            assistantTurnEnded = true
+            _state.update {
+                it.copy(
+                    liveUserTranscript = text,
+                    liveAssistantTranscript = "",
+                )
+            }
             liveClient.sendText(text)
         }
     }
@@ -167,51 +188,100 @@ class VoiceSessionController(
                 )
             }
 
+            is LiveVoiceEvent.InteractionStatusChanged -> {
+                val active = event.status.equals("IN_PROGRESS", ignoreCase = true)
+                interactionInProgress = active
+                _state.update {
+                    it.copy(
+                        assistantThinking = active,
+                        assistantSpeaking = if (!active) false else it.assistantSpeaking,
+                    )
+                }
+                if (!active) {
+                    assistantTurnEnded = true
+                    userTurnEnded = true
+                }
+            }
+
             is LiveVoiceEvent.AudioOutputChunk -> {
-                _state.update { it.copy(assistantSpeaking = true) }
+                val shouldClear = assistantTurnEnded
+                if (shouldClear) {
+                    assistantTurnEnded = false
+                }
+                userTurnEnded = true
+                _state.update { st ->
+                    st.copy(
+                        assistantSpeaking = true,
+                        liveAssistantTranscript = if (shouldClear) "" else st.liveAssistantTranscript,
+                    )
+                }
                 audioEngine.enqueuePlayback(event.pcm24kMono)
             }
 
             is LiveVoiceEvent.InputTranscript -> {
+                assistantTurnEnded = true
                 _state.update { st ->
-                    val combined = if (event.isInterim) {
+                    val nextUser = if (event.isInterim || userTurnEnded) {
                         event.text
                     } else {
-                        event.text
+                        st.liveUserTranscript + event.text
                     }
-                    st.copy(liveUserTranscript = combined)
+                    if (!event.isInterim) {
+                        userTurnEnded = false
+                    }
+                    st.copy(liveUserTranscript = nextUser)
                 }
             }
 
             is LiveVoiceEvent.OutputTranscript -> {
+                val shouldReplace = assistantTurnEnded
+                assistantTurnEnded = false
+                userTurnEnded = true
                 _state.update { st ->
-                    st.copy(liveAssistantTranscript = st.liveAssistantTranscript + event.text)
+                    val next = if (shouldReplace) event.text else st.liveAssistantTranscript + event.text
+                    st.copy(liveAssistantTranscript = next)
                 }
             }
 
             is LiveVoiceEvent.ToolActivity -> {
                 _state.update {
-                    it.copy(
-                        lastToolNote = "${event.name}: ${event.summary}",
-                    )
+                    it.copy(lastToolNote = "${event.name}: ${event.summary}")
                 }
             }
 
             is LiveVoiceEvent.Interrupted -> {
                 audioEngine.flushOutput()
-                _state.update { it.copy(assistantSpeaking = false) }
+                assistantTurnEnded = true
+                interactionInProgress = false
+                _state.update {
+                    it.copy(
+                        assistantSpeaking = false,
+                        assistantThinking = false,
+                    )
+                }
             }
 
             is LiveVoiceEvent.TurnComplete -> {
-                _state.update { it.copy(assistantSpeaking = false) }
+                assistantTurnEnded = true
+                userTurnEnded = true
+                _state.update {
+                    it.copy(
+                        assistantSpeaking = false,
+                        assistantThinking = interactionInProgress,
+                    )
+                }
             }
 
             is LiveVoiceEvent.Error -> {
                 audioEngine.stop()
+                assistantTurnEnded = true
+                userTurnEnded = true
+                interactionInProgress = false
                 _state.update {
                     it.copy(
                         connectionState = VoiceConnectionState.ERROR,
                         assistantSpeaking = false,
+                        assistantThinking = false,
                         errorMessage = event.message,
                     )
                 }
@@ -220,11 +290,15 @@ class VoiceSessionController(
 
             is LiveVoiceEvent.Disconnected -> {
                 audioEngine.stop()
+                assistantTurnEnded = true
+                userTurnEnded = true
+                interactionInProgress = false
                 _state.update { st ->
                     if (st.connectionState == VoiceConnectionState.ERROR) st
                     else st.copy(
                         connectionState = VoiceConnectionState.IDLE,
                         assistantSpeaking = false,
+                        assistantThinking = false,
                     )
                 }
                 context.stopService(Intent(context, VoiceAgentService::class.java))

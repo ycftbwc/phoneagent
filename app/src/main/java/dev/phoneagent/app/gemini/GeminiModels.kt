@@ -59,6 +59,7 @@ sealed interface LiveVoiceEvent {
 
     data class InputTranscript(val text: String, val isInterim: Boolean = false) : LiveVoiceEvent
     data class OutputTranscript(val text: String) : LiveVoiceEvent
+    data class InteractionStatusChanged(val status: String) : LiveVoiceEvent
     data class ToolActivity(val name: String, val summary: String, val ok: Boolean) : LiveVoiceEvent
     data object Interrupted : LiveVoiceEvent
     data object TurnComplete : LiveVoiceEvent

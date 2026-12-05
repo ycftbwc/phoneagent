@@ -324,6 +324,7 @@ fun VoiceScreen(
 
             val orbColor = when {
                 voiceState.assistantSpeaking -> EmeraldSafe
+                voiceState.assistantThinking -> AmberWarn
                 isLive && voiceState.muted -> AmberWarn
                 isLive -> CyanAccent
                 isConnecting -> AmberWarn
@@ -379,6 +380,7 @@ fun VoiceScreen(
                         Text(
                             text = when {
                                 isConnecting -> "Connecting"
+                                voiceState.assistantThinking && !voiceState.assistantSpeaking -> "Thinking..."
                                 isLive -> "Tap to Stop"
                                 else -> "Tap to Start"
                             },
@@ -439,11 +441,11 @@ fun VoiceScreen(
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (isLive && settings.voiceInputMode == VoiceInputMode.PUSH_TO_TALK) {
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(20.dp),
                     color = if (voiceState.pushToTalkPressed) EmeraldSafe else CyanAccent,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 64.dp)
+                        .heightIn(min = 76.dp)
                         .pointerInput(Unit) {
                             detectTapGestures(
                                 onPress = {
@@ -475,15 +477,15 @@ fun VoiceScreen(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 OutlinedButton(
                     onClick = onToggleMute,
                     enabled = isLive,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 54.dp),
-                    shape = RoundedCornerShape(16.dp),
+                        .heightIn(min = 60.dp),
+                    shape = RoundedCornerShape(18.dp),
                     border = BorderStroke(
                         1.dp,
                         if (voiceState.muted) AmberWarn else MidnightBorder,
@@ -495,10 +497,14 @@ fun VoiceScreen(
                     Icon(
                         imageVector = if (voiceState.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
                         contentDescription = null,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(22.dp),
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (voiceState.muted) "Unmute" else "Mute", fontWeight = FontWeight.SemiBold)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (voiceState.muted) "Unmute" else "Mute",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
 
                 Button(
@@ -507,8 +513,8 @@ fun VoiceScreen(
                     },
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 54.dp),
-                    shape = RoundedCornerShape(16.dp),
+                        .heightIn(min = 60.dp),
+                    shape = RoundedCornerShape(18.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (isLive || isConnecting) RoseRisk else CyanAccent,
                         contentColor = if (isLive || isConnecting) Color(0xFF2A0710) else Color(0xFF041421),
@@ -517,11 +523,12 @@ fun VoiceScreen(
                     Icon(
                         imageVector = if (isLive || isConnecting) Icons.Rounded.Stop else Icons.Rounded.Mic,
                         contentDescription = null,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(22.dp),
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = if (isLive || isConnecting) "Stop" else "Start Live",
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                     )
                 }
@@ -533,23 +540,24 @@ fun VoiceScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     VOICE_QUICK_TEXTS.forEach { preset ->
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(14.dp),
                             color = MidnightCard,
                             border = BorderStroke(1.dp, MidnightBorder),
                             modifier = Modifier
-                                .heightIn(min = 44.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .heightIn(min = 52.dp)
+                                .clip(RoundedCornerShape(14.dp))
                                 .clickable { onSendVoiceText(preset) },
                         ) {
                             Text(
                                 text = preset,
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = TextPrimary,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                             )
                         }
                     }
@@ -558,17 +566,17 @@ fun VoiceScreen(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     OutlinedTextField(
                         value = quickText,
                         onValueChange = { quickText = it },
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 52.dp),
+                            .heightIn(min = 56.dp),
                         placeholder = { Text("Type silently to Live session...", color = TextSecondary) },
                         singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = CyanAccent,
                             unfocusedBorderColor = MidnightBorder,
@@ -580,11 +588,11 @@ fun VoiceScreen(
                     )
                     val canInject = quickText.isNotBlank()
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = if (canInject) CyanAccent else MidnightCard,
                         modifier = Modifier
-                            .size(52.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(16.dp))
                             .clickable(enabled = canInject) {
                                 val text = quickText
                                 quickText = ""

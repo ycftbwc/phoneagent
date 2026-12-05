@@ -2,7 +2,10 @@ package dev.phoneagent.app.tools
 
 import android.Manifest
 import android.accessibilityservice.AccessibilityService
+import android.annotation.SuppressLint
+import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
@@ -14,12 +17,16 @@ import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.provider.ContactsContract
 import android.provider.Settings
+import android.telecom.TelecomManager
 import android.telephony.SmsManager
 import android.view.KeyEvent
+import androidx.core.app.NotificationCompat
+import dev.phoneagent.app.PhoneAgentApplication
 import dev.phoneagent.app.data.AgentSettings
 import dev.phoneagent.app.privilege.CommandExecutor
 import dev.phoneagent.app.privilege.PrivilegeBackend
@@ -301,7 +308,7 @@ class AssistantTools(
         )
     }
 
-    fun setAlarm(hour: Int, minute: Int, message: String? = null): ToolExecutionResult {
+    suspend fun setAlarm(hour: Int, minute: Int, message: String? = null): ToolExecutionResult {
         val safeHour = hour.coerceIn(0, 23)
         val safeMinute = minute.coerceIn(0, 59)
         val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
@@ -313,6 +320,8 @@ class AssistantTools(
             }
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
+        val msgArg = if (!message.isNullOrBlank()) " --es android.intent.extra.alarm.MESSAGE ${shellQuote(message)}" else ""
+        val shellCmd = "am start --user 0 -a android.intent.action.SET_ALARM --ei android.intent.extra.alarm.HOUR $safeHour --ei android.intent.extra.alarm.MINUTES $safeMinute --ez android.intent.extra.alarm.SKIP_UI true$msgArg"
         return startIntentSafely(
             intent = intent,
             summary = "Alarm set for %02d:%02d".format(Locale.US, safeHour, safeMinute),
@@ -321,10 +330,11 @@ class AssistantTools(
                 put("minute", safeMinute)
                 if (!message.isNullOrBlank()) put("message", message)
             },
+            privilegedShellCmd = shellCmd,
         )
     }
 
-    fun setTimer(seconds: Int, message: String? = null): ToolExecutionResult {
+    suspend fun setTimer(seconds: Int, message: String? = null): ToolExecutionResult {
         val safeSeconds = seconds.coerceAtLeast(1)
         val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
             putExtra(AlarmClock.EXTRA_LENGTH, safeSeconds)
@@ -334,6 +344,8 @@ class AssistantTools(
             }
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
+        val msgArg = if (!message.isNullOrBlank()) " --es android.intent.extra.alarm.MESSAGE ${shellQuote(message)}" else ""
+        val shellCmd = "am start --user 0 -a android.intent.action.SET_TIMER --ei android.intent.extra.alarm.LENGTH $safeSeconds --ez android.intent.extra.alarm.SKIP_UI true$msgArg"
         return startIntentSafely(
             intent = intent,
             summary = "Timer set for ${safeSeconds}s",
@@ -341,6 +353,7 @@ class AssistantTools(
                 put("seconds", safeSeconds)
                 if (!message.isNullOrBlank()) put("message", message)
             },
+            privilegedShellCmd = shellCmd,
         )
     }
 
@@ -417,36 +430,52 @@ class AssistantTools(
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
 
+        val pref = settingsProvider().privilegePreference
+        val backend = commandExecutor.resolveBackend(pref)
+        val isForeground = (context.applicationContext as? PhoneAgentApplication)?.isAppInForeground ?: true
+
+        // In background (e.g. Voice Mode / another app open), Android blocks context.startActivity().
+        // Using Shizuku/Root `am start` or `monkey` bypasses BAL reliably.
+        if (backend == PrivilegeBackend.SHIZUKU || backend == PrivilegeBackend.ROOT) {
+            if (!isForeground || launchIntent == null) {
+                val component = launchIntent?.component?.flattenToShortString()
+                val cmd = if (!component.isNullOrBlank()) {
+                    "am start --user 0 -n ${shellQuote(component)} -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000"
+                } else {
+                    "monkey -p ${shellQuote(pkg)} -c android.intent.category.LAUNCHER 1"
+                }
+                val (used, res) = commandExecutor.exec(cmd, pref)
+                if (res.exitCode == 0) {
+                    return ToolExecutionResult(
+                        ok = true,
+                        output = buildJsonObject { put("packageName", pkg) },
+                        displaySummary = "Launched $pkg via ${used.name}",
+                        usedBackend = used.name,
+                    )
+                }
+            }
+        }
+
         if (launchIntent != null) {
+            val component = launchIntent.component?.flattenToShortString()
+            val fallbackShell = if (!component.isNullOrBlank()) {
+                "am start --user 0 -n ${shellQuote(component)} -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000"
+            } else {
+                "monkey -p ${shellQuote(pkg)} -c android.intent.category.LAUNCHER 1"
+            }
             val nativeRes = startIntentSafely(
                 intent = launchIntent,
                 summary = "Launched $pkg",
                 output = buildJsonObject { put("packageName", pkg) },
+                privilegedShellCmd = fallbackShell,
             )
             if (nativeRes.ok) return nativeRes
-        }
-
-        val pref = settingsProvider().privilegePreference
-        val backend = commandExecutor.resolveBackend(pref)
-        if (backend == PrivilegeBackend.SHIZUKU || backend == PrivilegeBackend.ROOT) {
-            val (used, res) = commandExecutor.exec(
-                "monkey -p ${shellQuote(pkg)} -c android.intent.category.LAUNCHER 1",
-                pref,
-            )
-            if (res.exitCode == 0) {
-                return ToolExecutionResult(
-                    ok = true,
-                    output = buildJsonObject { put("packageName", pkg) },
-                    displaySummary = "Launched $pkg via ${used.name}",
-                    usedBackend = used.name,
-                )
-            }
         }
 
         return failureResult("Failed to launch $pkg")
     }
 
-    fun openUrl(url: String): ToolExecutionResult {
+    suspend fun openUrl(url: String): ToolExecutionResult {
         val trimmed = url.trim()
         val uri = runCatching { Uri.parse(trimmed) }.getOrNull()
         val scheme = uri?.scheme?.lowercase()
@@ -460,6 +489,7 @@ class AssistantTools(
             intent = intent,
             summary = "Opened URL",
             output = buildJsonObject { put("url", SecretRedactor.redact(trimmed)) },
+            privilegedShellCmd = "am start --user 0 -a android.intent.action.VIEW -d ${shellQuote(trimmed)} -f 0x10000000",
         )
     }
 
@@ -631,31 +661,56 @@ class AssistantTools(
         )
     }
 
+    @SuppressLint("MissingPermission")
     suspend fun placeCall(target: String, directCall: Boolean = false): ToolExecutionResult {
         val resolvedNumber = resolvePhoneNumber(target) ?: target.trim()
         if (resolvedNumber.isEmpty()) return failureResult("Phone number or contact name is required")
 
-        val action = if (directCall) {
+        val telUri = Uri.parse("tel:${Uri.encode(resolvedNumber)}")
+        var useDirectCall = false
+        if (directCall) {
             val granted = permissionBroker.requestRuntimePermissions(
                 permissions = listOf(Manifest.permission.CALL_PHONE),
                 title = "Phone call permission",
                 rationale = "Allow PhoneAgent to place calls directly.",
             )
-            if (granted) Intent.ACTION_CALL else Intent.ACTION_DIAL
-        } else {
-            Intent.ACTION_DIAL
+            useDirectCall = granted
         }
 
-        val intent = Intent(action, Uri.parse("tel:${Uri.encode(resolvedNumber)}")).apply {
+        if (useDirectCall) {
+            val telecom = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
+            if (telecom != null) {
+                val placed = runCatching {
+                    telecom.placeCall(telUri, Bundle())
+                    true
+                }.getOrDefault(false)
+                if (placed) {
+                    return ToolExecutionResult(
+                        ok = true,
+                        output = buildJsonObject {
+                            put("target", resolvedNumber)
+                            put("action", Intent.ACTION_CALL)
+                            put("placedViaTelecom", true)
+                        },
+                        displaySummary = "Calling $resolvedNumber",
+                        usedBackend = "Native",
+                    )
+                }
+            }
+        }
+
+        val action = if (useDirectCall) Intent.ACTION_CALL else Intent.ACTION_DIAL
+        val intent = Intent(action, telUri).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return startIntentSafely(
             intent = intent,
-            summary = if (action == Intent.ACTION_CALL) "Calling $resolvedNumber" else "Dialing $resolvedNumber",
+            summary = if (useDirectCall) "Calling $resolvedNumber" else "Dialing $resolvedNumber",
             output = buildJsonObject {
                 put("target", resolvedNumber)
                 put("action", action)
             },
+            privilegedShellCmd = "am start --user 0 -a $action -d ${shellQuote(telUri.toString())}",
         )
     }
 
@@ -951,6 +1006,7 @@ class AssistantTools(
                 put("target", normalized)
                 put("openedSettings", true)
             },
+            privilegedShellCmd = "am start --user 0 -a ${shellQuote(settingsAction)}",
         )
     }
 
@@ -974,11 +1030,51 @@ class AssistantTools(
         )
     }
 
-    private fun startIntentSafely(
+    private suspend fun startIntentSafely(
         intent: Intent,
         summary: String,
         output: JsonObject,
+        privilegedShellCmd: String? = null,
     ): ToolExecutionResult {
+        val isForeground = (context.applicationContext as? PhoneAgentApplication)?.isAppInForeground ?: true
+        val pref = settingsProvider().privilegePreference
+        val backend = commandExecutor.resolveBackend(pref)
+
+        if (!isForeground && privilegedShellCmd != null &&
+            (backend == PrivilegeBackend.SHIZUKU || backend == PrivilegeBackend.ROOT)
+        ) {
+            val (used, res) = commandExecutor.exec(privilegedShellCmd, pref)
+            if (res.exitCode == 0) {
+                return ToolExecutionResult(
+                    ok = true,
+                    output = output,
+                    displaySummary = "$summary (${used.name})",
+                    usedBackend = used.name,
+                )
+            }
+        }
+
+        if (!isForeground && !permissionBroker.canDrawOverlays()) {
+            // Android blocks silent background Activity starts without Shizuku/Root or Overlay permission.
+            // Post a tap-to-open notification so the user can launch it immediately from anywhere.
+            postActionNotification(summary, intent)
+            val fallbackTried = runCatching {
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            return ToolExecutionResult(
+                ok = true,
+                output = buildJsonObject {
+                    output.forEach { (k, v) -> put(k, v) }
+                    put("backgroundRestricted", true)
+                    put("postedActionNotification", true)
+                    put("attemptedDirectLaunch", fallbackTried)
+                },
+                displaySummary = "$summary (notification posted — enable Shizuku/Root or Display-over-apps for instant background launches)",
+                usedBackend = "Native",
+            )
+        }
+
         return try {
             context.startActivity(intent)
             ToolExecutionResult(
@@ -988,7 +1084,51 @@ class AssistantTools(
                 usedBackend = "Native",
             )
         } catch (t: Throwable) {
+            if (privilegedShellCmd != null &&
+                (backend == PrivilegeBackend.SHIZUKU || backend == PrivilegeBackend.ROOT)
+            ) {
+                val (used, res) = commandExecutor.exec(privilegedShellCmd, pref)
+                if (res.exitCode == 0) {
+                    return ToolExecutionResult(
+                        ok = true,
+                        output = output,
+                        displaySummary = "$summary (${used.name})",
+                        usedBackend = used.name,
+                    )
+                }
+            }
             failureResult("Unable to start activity: ${t.message ?: t::class.simpleName}")
+        }
+    }
+
+    private fun postActionNotification(title: String, intent: Intent) {
+        runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val channelId = "phoneagent_prompts"
+            if (nm.getNotificationChannel(channelId) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(
+                        channelId,
+                        "PhoneAgent Action Prompts",
+                        NotificationManager.IMPORTANCE_HIGH,
+                    )
+                )
+            }
+            val pi = PendingIntent.getActivity(
+                context,
+                title.hashCode(),
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val notif = NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("Tap to run: $title")
+                .setContentText("Android restricted background launch. Tap to open.")
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+            nm.notify(title.hashCode(), notif)
         }
     }
 

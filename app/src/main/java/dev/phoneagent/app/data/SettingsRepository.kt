@@ -21,7 +21,11 @@ class SettingsRepository(private val context: Context) {
     val settings: Flow<AgentSettings> = context.agentDataStore.data.map { prefs ->
         AgentSettings(
             textModel = prefs[KEY_TEXT_MODEL] ?: AgentSettings.DEFAULT_TEXT_MODEL,
+            textThinkingLevel = prefs[KEY_TEXT_THINKING_LEVEL]
+                ?: AgentSettings.DEFAULT_TEXT_THINKING_LEVEL,
             liveModel = prefs[KEY_LIVE_MODEL] ?: AgentSettings.DEFAULT_LIVE_MODEL,
+            liveThinkingLevel = prefs[KEY_LIVE_THINKING_LEVEL]
+                ?: AgentSettings.DEFAULT_LIVE_THINKING_LEVEL,
             voiceName = prefs[KEY_VOICE_NAME] ?: "Kore",
             securityMode = enumValueOrDefault(prefs[KEY_SECURITY_MODE], SecurityMode.ASK_RISKY),
             privilegePreference = enumValueOrDefault(
@@ -51,7 +55,11 @@ class SettingsRepository(private val context: Context) {
         context.agentDataStore.edit { prefs ->
             val current = AgentSettings(
                 textModel = prefs[KEY_TEXT_MODEL] ?: AgentSettings.DEFAULT_TEXT_MODEL,
+                textThinkingLevel = prefs[KEY_TEXT_THINKING_LEVEL]
+                    ?: AgentSettings.DEFAULT_TEXT_THINKING_LEVEL,
                 liveModel = prefs[KEY_LIVE_MODEL] ?: AgentSettings.DEFAULT_LIVE_MODEL,
+                liveThinkingLevel = prefs[KEY_LIVE_THINKING_LEVEL]
+                    ?: AgentSettings.DEFAULT_LIVE_THINKING_LEVEL,
                 voiceName = prefs[KEY_VOICE_NAME] ?: "Kore",
                 securityMode = enumValueOrDefault(prefs[KEY_SECURITY_MODE], SecurityMode.ASK_RISKY),
                 privilegePreference = enumValueOrDefault(
@@ -65,7 +73,13 @@ class SettingsRepository(private val context: Context) {
             )
             val next = transform(current)
             prefs[KEY_TEXT_MODEL] = next.textModel.ifBlank { AgentSettings.DEFAULT_TEXT_MODEL }
+            prefs[KEY_TEXT_THINKING_LEVEL] = next.textThinkingLevel.ifBlank {
+                AgentSettings.DEFAULT_TEXT_THINKING_LEVEL
+            }
             prefs[KEY_LIVE_MODEL] = next.liveModel.ifBlank { AgentSettings.DEFAULT_LIVE_MODEL }
+            prefs[KEY_LIVE_THINKING_LEVEL] = next.liveThinkingLevel.ifBlank {
+                AgentSettings.DEFAULT_LIVE_THINKING_LEVEL
+            }
             prefs[KEY_VOICE_NAME] = next.voiceName.ifBlank { "Kore" }
             prefs[KEY_SECURITY_MODE] = next.securityMode.name
             prefs[KEY_PRIVILEGE_PREF] = next.privilegePreference.name
@@ -83,7 +97,9 @@ class SettingsRepository(private val context: Context) {
 
     companion object {
         private val KEY_TEXT_MODEL = stringPreferencesKey("text_model")
+        private val KEY_TEXT_THINKING_LEVEL = stringPreferencesKey("text_thinking_level")
         private val KEY_LIVE_MODEL = stringPreferencesKey("live_model")
+        private val KEY_LIVE_THINKING_LEVEL = stringPreferencesKey("live_thinking_level")
         private val KEY_VOICE_NAME = stringPreferencesKey("voice_name")
         private val KEY_SECURITY_MODE = stringPreferencesKey("security_mode")
         private val KEY_PRIVILEGE_PREF = stringPreferencesKey("privilege_preference")

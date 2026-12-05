@@ -55,6 +55,7 @@ class GeminiLiveVoiceClient(
         systemInstruction: String,
         toolDispatcher: AgentToolDispatcher,
         scope: CoroutineScope,
+        thinkingLevel: String = "LOW",
     ) {
         val trimmedKey = apiKey.trim()
         if (trimmedKey.isEmpty()) {
@@ -72,6 +73,7 @@ class GeminiLiveVoiceClient(
             voiceName = voiceName,
             systemInstruction = systemInstruction,
             toolDeclarations = toolDispatcher.toolDeclarations(),
+            thinkingLevel = thinkingLevel,
         )
 
         val request = Request.Builder()
@@ -125,7 +127,17 @@ class GeminiLiveVoiceClient(
                     if (this@GeminiLiveVoiceClient.webSocket === webSocket) {
                         this@GeminiLiveVoiceClient.webSocket = null
                     }
-                    val safeMessage = redactApiKey(t.message ?: "WebSocket connection failed", trimmedKey)
+                    val respDetail = runCatching {
+                        response?.let { r ->
+                            val body = r.body?.string()?.take(300).orEmpty()
+                            if (body.isNotBlank()) "HTTP ${r.code}: $body" else "HTTP ${r.code} ${r.message}"
+                        }
+                    }.getOrNull().orEmpty()
+                    val rawMsg = listOfNotNull(
+                        t.message?.takeIf { it.isNotBlank() },
+                        respDetail.takeIf { it.isNotBlank() }
+                    ).joinToString(" — ").ifBlank { "WebSocket connection failed" }
+                    val safeMessage = redactApiKey(rawMsg, trimmedKey)
                     _events.tryEmit(LiveVoiceEvent.Error(safeMessage))
                     _events.tryEmit(LiveVoiceEvent.Disconnected(safeMessage))
                 }
@@ -198,8 +210,22 @@ class GeminiLiveVoiceClient(
         voiceName: String,
         systemInstruction: String,
         toolDeclarations: List<ToolDeclarationSpec>,
+        thinkingLevel: String = "LOW",
     ): String {
-        val normalizedModel = if (model.startsWith("models/")) model else "models/$model"
+        val bareModel = model.trim().removePrefix("models/")
+        val normalizedModel = "models/$bareModel"
+        val lowerModel = bareModel.lowercase()
+        val normalizedLevel = thinkingLevel.trim().uppercase()
+        val isExtendedThinkingModel = lowerModel.contains("extended-thinking")
+        val isUnifiedThinkingModel = lowerModel.startsWith("gemini-4-live")
+        val useAsyncThinking = isExtendedThinkingModel ||
+            (isUnifiedThinkingModel && normalizedLevel in setOf("LOW", "MEDIUM", "HIGH"))
+        val effectiveThinkingLevel = if (normalizedLevel in setOf("LOW", "MEDIUM", "HIGH")) {
+            normalizedLevel
+        } else {
+            "LOW"
+        }
+
         val setupObj = buildJsonObject {
             put(
                 "setup",
@@ -230,6 +256,14 @@ class GeminiLiveVoiceClient(
                                     )
                                 }
                             )
+                            if (useAsyncThinking) {
+                                put(
+                                    "thinkingConfig",
+                                    buildJsonObject {
+                                        put("thinkingLevel", effectiveThinkingLevel)
+                                    }
+                                )
+                            }
                         }
                     )
                     if (systemInstruction.isNotBlank()) {
@@ -259,6 +293,9 @@ class GeminiLiveVoiceClient(
                                                         buildJsonObject {
                                                             put("name", spec.name)
                                                             put("description", spec.description)
+                                                            if (useAsyncThinking) {
+                                                                put("behavior", "NON_BLOCKING")
+                                                            }
                                                             put("parameters", spec.parametersSchema)
                                                         }
                                                     )
@@ -292,6 +329,13 @@ class GeminiLiveVoiceClient(
                 return
             }
 
+        val serverError = root["error"]?.jsonObject
+        if (serverError != null) {
+            val errMsg = serverError["message"]?.jsonPrimitive?.contentOrNull ?: serverError.toString()
+            _events.tryEmit(LiveVoiceEvent.Error(redactApiKey(errMsg, apiKey)))
+            return
+        }
+
         if (root.containsKey("setupComplete")) {
             _isSetupComplete.value = true
             _events.tryEmit(LiveVoiceEvent.SetupComplete)
@@ -303,10 +347,16 @@ class GeminiLiveVoiceClient(
                 _events.tryEmit(LiveVoiceEvent.Interrupted)
             }
 
+            val interactionStatus = serverContent["interactionStatus"]?.jsonPrimitive?.contentOrNull
+            if (!interactionStatus.isNullOrBlank()) {
+                _events.tryEmit(LiveVoiceEvent.InteractionStatusChanged(interactionStatus))
+            }
+
             val modelTurn = serverContent["modelTurn"]?.jsonObject
             val parts = modelTurn?.get("parts")?.jsonArray.orEmpty()
             for (partElement in parts) {
                 val partObj = partElement.jsonObject
+                if (partObj["thought"]?.jsonPrimitive?.booleanOrNull == true) continue
                 val inlineData = partObj["inlineData"]?.jsonObject ?: continue
                 val base64Data = inlineData["data"]?.jsonPrimitive?.contentOrNull ?: continue
                 if (base64Data.isNotEmpty()) {
