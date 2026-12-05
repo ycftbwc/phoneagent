@@ -1,0 +1,30 @@
+# Gradle & Android build artifacts
+.gradle/
+build/
+**/build/
+local.properties
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+*.jks
+*.keystore
+*.p12
+!debug.keystore
+
+# IDE & OS
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+captures/
+.navigation/
+.externalNativeBuild/
+.cxx/
+
+# Secrets & local env
+.env
+.env.*
+secrets.properties
+google-services.json

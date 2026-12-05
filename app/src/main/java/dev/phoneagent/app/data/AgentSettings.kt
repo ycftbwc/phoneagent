@@ -1,0 +1,54 @@
+package dev.phoneagent.app.data
+
+import kotlinx.serialization.Serializable
+
+enum class SecurityMode(val label: String, val description: String) {
+    ASK_RISKY(
+        label = "Ask on risky",
+        description = "Safe & whitelisted actions run instantly; risky commands ask first."
+    ),
+    AUTO_AGENT(
+        label = "Auto (agent decides)",
+        description = "Whitelisted commands run automatically; agent prompts when a command looks risky."
+    ),
+    DISABLED(
+        label = "No prompts",
+        description = "Execute all actions without confirmation prompts (still logged)."
+    ),
+}
+
+enum class PrivilegePreference(val label: String) {
+    AUTO_SHIZUKU_FIRST("Auto (Shizuku first)"),
+    AUTO_ROOT_FIRST("Auto (Root first)"),
+    SHIZUKU_ONLY("Shizuku only"),
+    ROOT_ONLY("Root only"),
+    NATIVE_ONLY("Native Android only"),
+}
+
+enum class VoiceInputMode(val label: String) {
+    HANDS_FREE("Hands-free VAD"),
+    PUSH_TO_TALK("Push to talk"),
+}
+
+enum class VoiceOutputRoute(val label: String) {
+    AUTO("Earpiece / Headset"),
+    SPEAKER("Speakerphone"),
+}
+
+@Serializable
+data class AgentSettings(
+    val textModel: String = DEFAULT_TEXT_MODEL,
+    val liveModel: String = DEFAULT_LIVE_MODEL,
+    val voiceName: String = "Kore",
+    val securityMode: SecurityMode = SecurityMode.ASK_RISKY,
+    val privilegePreference: PrivilegePreference = PrivilegePreference.AUTO_SHIZUKU_FIRST,
+    val voiceInputMode: VoiceInputMode = VoiceInputMode.HANDS_FREE,
+    val voiceOutputRoute: VoiceOutputRoute = VoiceOutputRoute.AUTO,
+    val busNoiseGuard: Boolean = true,
+    val onboarded: Boolean = false,
+) {
+    companion object {
+        const val DEFAULT_TEXT_MODEL = "gemini-flash-lite-latest"
+        const val DEFAULT_LIVE_MODEL = "gemini-3.8-live"
+    }
+}

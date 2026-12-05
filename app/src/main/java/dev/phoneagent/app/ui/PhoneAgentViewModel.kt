@@ -1,0 +1,314 @@
+package dev.phoneagent.app.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import dev.phoneagent.app.PhoneAgentApplication
+import dev.phoneagent.app.data.AgentSettings
+import dev.phoneagent.app.data.AuditEntry
+import dev.phoneagent.app.data.PrivilegePreference
+import dev.phoneagent.app.data.SecurityMode
+import dev.phoneagent.app.data.VoiceInputMode
+import dev.phoneagent.app.data.VoiceOutputRoute
+import dev.phoneagent.app.gemini.ChatMessage
+import dev.phoneagent.app.gemini.ChatRole
+import dev.phoneagent.app.gemini.ToolTraceItem
+import dev.phoneagent.app.privilege.PrivilegeSnapshot
+import dev.phoneagent.app.security.ConfirmationDecision
+import dev.phoneagent.app.security.ConfirmationRequest
+import dev.phoneagent.app.security.SecretRedactor
+import dev.phoneagent.app.tools.PermissionPromptRequest
+import dev.phoneagent.app.voice.VoiceUiState
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class UiChatItem(
+    val id: Long,
+    val role: ChatRole,
+    val text: String,
+    val toolTraces: List<ToolTraceItem> = emptyList(),
+    val modelUsed: String? = null,
+    val isError: Boolean = false,
+)
+
+data class AssistantUiState(
+    val messages: List<UiChatItem> = emptyList(),
+    val isBusy: Boolean = false,
+    val activeToolName: String? = null,
+    val keyTestResult: String? = null,
+    val isTestingKey: Boolean = false,
+)
+
+class PhoneAgentViewModel(application: Application) : AndroidViewModel(application) {
+    private val container = (application as PhoneAgentApplication).container
+
+    val settings: StateFlow<AgentSettings> = container.currentSettings
+    val apiKeyPresent: StateFlow<Boolean> = container.settingsRepository.apiKeyPresent
+    val privilegeStatus: StateFlow<PrivilegeSnapshot> = container.commandExecutor.status
+    val pendingConfirmations: StateFlow<List<ConfirmationRequest>> =
+        container.confirmationGate.pendingRequests
+    val pendingPermissions: StateFlow<List<PermissionPromptRequest>> =
+        container.permissionBroker.pendingPrompts
+    val auditEntries: StateFlow<List<AuditEntry>> = container.auditLogStore.entries
+    val voiceState: StateFlow<VoiceUiState> = container.voiceController.state
+
+    private val _uiState = MutableStateFlow(AssistantUiState())
+    val uiState: StateFlow<AssistantUiState> = _uiState.asStateFlow()
+
+    private var nextMsgId = 1L
+
+    init {
+        refreshPrivileges(probeRoot = false)
+    }
+
+    fun refreshPrivileges(probeRoot: Boolean = true) {
+        viewModelScope.launch {
+            container.commandExecutor.refresh(settings.value.privilegePreference, probeRoot = probeRoot)
+        }
+    }
+
+    fun requestShizukuPermission() {
+        container.shizukuController.requestPermission()
+    }
+
+    fun saveAndTestApiKey(rawKey: String, completeOnboarding: Boolean = false) {
+        val trimmed = rawKey.trim()
+        if (trimmed.isEmpty()) {
+            _uiState.update { it.copy(keyTestResult = "Please enter a Gemini API key.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTestingKey = true, keyTestResult = null) }
+            val result = container.keyValidator.validateKey(trimmed)
+            result.fold(
+                onSuccess = { msg ->
+                    container.settingsRepository.setApiKey(trimmed)
+                    if (completeOnboarding) {
+                        container.settingsRepository.update { it.copy(onboarded = true) }
+                    }
+                    _uiState.update {
+                        it.copy(isTestingKey = false, keyTestResult = "Connected: $msg")
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isTestingKey = false,
+                            keyTestResult = "Validation failed: ${SecretRedactor.redact(err.message ?: "Error")}"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun saveApiKeyOffline(rawKey: String, completeOnboarding: Boolean = true) {
+        val trimmed = rawKey.trim()
+        if (trimmed.isEmpty()) return
+        container.settingsRepository.setApiKey(trimmed)
+        if (completeOnboarding) {
+            viewModelScope.launch {
+                container.settingsRepository.update { it.copy(onboarded = true) }
+            }
+        }
+    }
+
+    fun skipOnboardingIfConfigured() {
+        viewModelScope.launch {
+            container.settingsRepository.update { it.copy(onboarded = true) }
+        }
+    }
+
+    fun clearApiKey() {
+        container.settingsRepository.clearApiKey()
+        _uiState.update { it.copy(keyTestResult = "API key cleared.") }
+    }
+
+    fun sendMessage(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || _uiState.value.isBusy) return
+        val apiKey = container.settingsRepository.getApiKey().orEmpty()
+        if (apiKey.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    messages = it.messages + UiChatItem(
+                        id = nextMsgId++,
+                        role = ChatRole.ASSISTANT,
+                        text = "Gemini API key is missing. Open Settings to configure it.",
+                        isError = true,
+                    )
+                )
+            }
+            return
+        }
+
+        val userItem = UiChatItem(id = nextMsgId++, role = ChatRole.USER, text = trimmed)
+        val historySnapshot = _uiState.value.messages
+            .filter { !it.isError }
+            .takeLast(20)
+            .map { ChatMessage(role = it.role, text = it.text) }
+
+        _uiState.update {
+            it.copy(
+                messages = it.messages + userItem,
+                isBusy = true,
+                activeToolName = null,
+            )
+        }
+
+        viewModelScope.launch {
+            val activeSettings = settings.value
+            val deviceSummary = container.contextCollector
+                .collect(container.commandExecutor.status.value)
+                .toPromptSummary()
+            val systemInstruction = buildTextSystemInstruction(deviceSummary, activeSettings)
+
+            try {
+                val result = container.textAgent.runTurn(
+                    apiKey = apiKey,
+                    model = activeSettings.textModel,
+                    userMessage = trimmed,
+                    history = historySnapshot,
+                    systemInstruction = systemInstruction,
+                    toolDispatcher = container.toolRegistry,
+                    onToolStart = { toolName ->
+                        _uiState.update { it.copy(activeToolName = toolName) }
+                    },
+                    onToolFinish = {
+                        _uiState.update { it.copy(activeToolName = null) }
+                    },
+                )
+                val safeText = SecretRedactor.redact(result.text.ifBlank { "Done." })
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        activeToolName = null,
+                        messages = it.messages + UiChatItem(
+                            id = nextMsgId++,
+                            role = ChatRole.ASSISTANT,
+                            text = safeText,
+                            toolTraces = result.toolTraces,
+                            modelUsed = result.modelUsed,
+                        ),
+                    )
+                }
+            } catch (t: Throwable) {
+                val safeErr = SecretRedactor.redact(t.message ?: t.javaClass.simpleName)
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        activeToolName = null,
+                        messages = it.messages + UiChatItem(
+                            id = nextMsgId++,
+                            role = ChatRole.ASSISTANT,
+                            text = "Error: $safeErr",
+                            isError = true,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearChat() {
+        _uiState.update { it.copy(messages = emptyList()) }
+    }
+
+    fun resolveConfirmation(requestId: String, decision: ConfirmationDecision) {
+        container.confirmationGate.resolve(requestId, decision)
+    }
+
+    fun resolvePermissionPrompt(requestId: String, granted: Boolean) {
+        container.permissionBroker.resolve(requestId, granted)
+    }
+
+    fun startVoice() {
+        container.voiceController.startSession()
+    }
+
+    fun stopVoice() {
+        container.voiceController.stopSession()
+    }
+
+    fun toggleVoiceMute() {
+        container.voiceController.toggleMute()
+    }
+
+    fun setPushToTalkPressed(pressed: Boolean) {
+        container.voiceController.setPushToTalkPressed(pressed)
+    }
+
+    fun sendVoiceText(text: String) {
+        container.voiceController.sendQuickText(text)
+    }
+
+    fun updateSecurityMode(mode: SecurityMode) {
+        viewModelScope.launch {
+            container.settingsRepository.update { it.copy(securityMode = mode) }
+        }
+    }
+
+    fun updatePrivilegePreference(pref: PrivilegePreference) {
+        viewModelScope.launch {
+            container.settingsRepository.update { it.copy(privilegePreference = pref) }
+            container.commandExecutor.refresh(pref, probeRoot = true)
+        }
+    }
+
+    fun updateModels(textModel: String, liveModel: String, voiceName: String) {
+        viewModelScope.launch {
+            container.settingsRepository.update {
+                it.copy(
+                    textModel = textModel.trim().ifBlank { AgentSettings.DEFAULT_TEXT_MODEL },
+                    liveModel = liveModel.trim().ifBlank { AgentSettings.DEFAULT_LIVE_MODEL },
+                    voiceName = voiceName.trim().ifBlank { "Kore" },
+                )
+            }
+        }
+    }
+
+    fun updateVoiceOptions(
+        inputMode: VoiceInputMode,
+        outputRoute: VoiceOutputRoute,
+        busNoiseGuard: Boolean,
+    ) {
+        viewModelScope.launch {
+            container.settingsRepository.update {
+                val updated = it.copy(
+                    voiceInputMode = inputMode,
+                    voiceOutputRoute = outputRoute,
+                    busNoiseGuard = busNoiseGuard,
+                )
+                container.voiceController.syncAudioOptions(updated)
+                updated
+            }
+        }
+    }
+
+    fun clearSessionApprovals() {
+        container.confirmationGate.clearSessionApprovals()
+    }
+
+    fun clearAuditLog() {
+        container.auditLogStore.clear()
+    }
+
+    private fun buildTextSystemInstruction(
+        deviceSummary: String,
+        settings: AgentSettings,
+    ): String = """
+        You are PhoneAgent, an integrated on-device Android assistant with Shizuku/root shell capabilities and native Android assistant tools.
+        The user may be commuting (on a bus, metro, or walking), so keep answers concise, scannable, and action-oriented.
+        Prefer dedicated native/assistant tools (volume_control, media_control, set_brightness, set_dnd, set_flashlight, set_alarm, set_timer, list_apps, launch_app, search_contacts, query_calendar, add_calendar_event, place_call, send_sms, read_notifications, get_screen_ui, ui_interact, toggle_connectivity, get_device_status) before falling back to run_shell.
+        When using run_shell:
+        - Prefer read-only whitelisted commands for inspection (dumpsys, getprop, pm list, settings get, ip addr, df, free, ps, logcat -d).
+        - Current security mode: ${settings.securityMode.name}.
+        - In AUTO_AGENT mode, set agentMarkedRisky=true and provide agentRiskReason whenever a command mutates system settings, uninstalls/kills apps, modifies files, or disrupts connectivity.
+        - Never print secrets, passwords, or API keys.
+
+        $deviceSummary
+    """.trimIndent()
+}

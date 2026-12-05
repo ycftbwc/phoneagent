@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">PhoneAgent</string>
+    <string name="accessibility_service_label">PhoneAgent Screen Assistant</string>
+    <string name="accessibility_service_description">Allows PhoneAgent to inspect on-screen UI elements and perform user-requested taps or scrolls when Shizuku or root is unavailable.</string>
+    <string name="notification_listener_label">PhoneAgent Notification Reader</string>
+</resources>

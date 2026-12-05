@@ -1,0 +1,327 @@
+package dev.phoneagent.app
+
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.phoneagent.app.tools.PermissionPromptRequest
+import dev.phoneagent.app.tools.SpecialPermissionKind
+import dev.phoneagent.app.ui.PhoneAgentViewModel
+import dev.phoneagent.app.ui.screens.AssistantScreen
+import dev.phoneagent.app.ui.screens.AuditScreen
+import dev.phoneagent.app.ui.screens.ConfirmationModal
+import dev.phoneagent.app.ui.screens.OnboardingScreen
+import dev.phoneagent.app.ui.screens.PermissionPromptModal
+import dev.phoneagent.app.ui.screens.SettingsScreen
+import dev.phoneagent.app.ui.screens.VoiceScreen
+import dev.phoneagent.app.ui.theme.CyanAccent
+import dev.phoneagent.app.ui.theme.MidnightBg
+import dev.phoneagent.app.ui.theme.MidnightCard
+import dev.phoneagent.app.ui.theme.MidnightSurface
+import dev.phoneagent.app.ui.theme.PhoneAgentTheme
+import dev.phoneagent.app.ui.theme.TextSecondary
+
+private enum class AgentTab(val label: String, val icon: ImageVector) {
+    CHAT("Chat", Icons.Rounded.ChatBubbleOutline),
+    VOICE("Voice", Icons.Rounded.Mic),
+    AUDIT("Audit", Icons.Rounded.History),
+    SETTINGS("Settings", Icons.Rounded.Settings),
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val launchedFromAssist = intent?.action == Intent.ACTION_ASSIST
+        setContent {
+            PhoneAgentTheme {
+                PhoneAgentRoot(startOnVoice = launchedFromAssist)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhoneAgentRoot(
+    startOnVoice: Boolean,
+    viewModel: PhoneAgentViewModel = viewModel(),
+) {
+    val context = LocalContext.current
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val apiKeyPresent by viewModel.apiKeyPresent.collectAsStateWithLifecycle()
+    val privilegeStatus by viewModel.privilegeStatus.collectAsStateWithLifecycle()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
+    val auditEntries by viewModel.auditEntries.collectAsStateWithLifecycle()
+    val pendingConfirmations by viewModel.pendingConfirmations.collectAsStateWithLifecycle()
+    val pendingPermissions by viewModel.pendingPermissions.collectAsStateWithLifecycle()
+
+    var currentTab by rememberSaveable {
+        mutableStateOf(if (startOnVoice) AgentTab.VOICE else AgentTab.CHAT)
+    }
+
+    // Track active permission prompt ID for ActivityResult callbacks
+    var activePermissionPrompt by remember { mutableStateOf<PermissionPromptRequest?>(null) }
+
+    val runtimePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val prompt = activePermissionPrompt
+        activePermissionPrompt = null
+        if (prompt != null) {
+            val allGranted = prompt.runtimePermissions.all { perm ->
+                grants[perm] == true
+            }
+            viewModel.resolvePermissionPrompt(prompt.id, allGranted)
+        }
+    }
+
+    val specialSettingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        val prompt = activePermissionPrompt
+        activePermissionPrompt = null
+        if (prompt != null) {
+            val granted = when (prompt.specialPermission) {
+                SpecialPermissionKind.WRITE_SETTINGS ->
+                    Settings.System.canWrite(context)
+
+                SpecialPermissionKind.NOTIFICATION_POLICY -> {
+                    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    nm?.isNotificationPolicyAccessGranted == true
+                }
+
+                SpecialPermissionKind.ACCESSIBILITY,
+                SpecialPermissionKind.NOTIFICATION_LISTENER,
+                SpecialPermissionKind.SHIZUKU,
+                null -> true
+            }
+            viewModel.resolvePermissionPrompt(prompt.id, granted)
+        }
+    }
+
+    fun handleGrantPermissionPrompt(prompt: PermissionPromptRequest) {
+        if (prompt.runtimePermissions.isNotEmpty()) {
+            activePermissionPrompt = prompt
+            runtimePermissionLauncher.launch(prompt.runtimePermissions.toTypedArray())
+            return
+        }
+
+        when (prompt.specialPermission) {
+            SpecialPermissionKind.WRITE_SETTINGS -> {
+                activePermissionPrompt = prompt
+                val intent = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply {
+                    data = Uri.parse("package:${context.packageName}")
+                }
+                specialSettingsLauncher.launch(intent)
+            }
+
+            SpecialPermissionKind.NOTIFICATION_POLICY -> {
+                activePermissionPrompt = prompt
+                specialSettingsLauncher.launch(
+                    Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+                )
+            }
+
+            SpecialPermissionKind.ACCESSIBILITY -> {
+                activePermissionPrompt = prompt
+                specialSettingsLauncher.launch(
+                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                )
+            }
+
+            SpecialPermissionKind.NOTIFICATION_LISTENER -> {
+                activePermissionPrompt = prompt
+                specialSettingsLauncher.launch(
+                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                )
+            }
+
+            SpecialPermissionKind.SHIZUKU -> {
+                viewModel.requestShizukuPermission()
+                viewModel.resolvePermissionPrompt(prompt.id, true)
+            }
+
+            null -> {
+                viewModel.resolvePermissionPrompt(prompt.id, false)
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .systemBarsPadding(),
+    ) {
+        if (!settings.onboarded) {
+            OnboardingScreen(
+                settings = settings,
+                uiState = uiState,
+                apiKeyPresent = apiKeyPresent,
+                privilegeStatus = privilegeStatus,
+                onRefreshPrivileges = { viewModel.refreshPrivileges(probeRoot = true) },
+                onRequestShizuku = { viewModel.requestShizukuPermission() },
+                onTestAndContinue = { key ->
+                    viewModel.saveAndTestApiKey(key, completeOnboarding = true)
+                },
+                onSaveWithoutTesting = { key ->
+                    viewModel.saveApiKeyOffline(key, completeOnboarding = true)
+                },
+                onContinueIfConfigured = { viewModel.skipOnboardingIfConfigured() },
+                onSelectSecurityMode = { mode -> viewModel.updateSecurityMode(mode) },
+            )
+        } else {
+            Scaffold(
+                containerColor = MidnightBg,
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                bottomBar = {
+                    NavigationBar(
+                        containerColor = MidnightSurface,
+                    ) {
+                        AgentTab.entries.forEach { tab ->
+                            val selected = currentTab == tab
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { currentTab = tab },
+                                icon = {
+                                    Icon(
+                                        imageVector = tab.icon,
+                                        contentDescription = tab.label,
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = tab.label,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    )
+                                },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = CyanAccent,
+                                    selectedTextColor = CyanAccent,
+                                    indicatorColor = MidnightCard,
+                                    unselectedIconColor = TextSecondary,
+                                    unselectedTextColor = TextSecondary,
+                                ),
+                            )
+                        }
+                    }
+                },
+            ) { innerPadding ->
+                val contentModifier = Modifier.padding(innerPadding)
+                when (currentTab) {
+                    AgentTab.CHAT -> AssistantScreen(
+                        uiState = uiState,
+                        settings = settings,
+                        privilegeStatus = privilegeStatus,
+                        onSendMessage = { viewModel.sendMessage(it) },
+                        onClearChat = { viewModel.clearChat() },
+                        onNavigateToVoice = { currentTab = AgentTab.VOICE },
+                        modifier = contentModifier,
+                    )
+
+                    AgentTab.VOICE -> VoiceScreen(
+                        voiceState = voiceState,
+                        settings = settings,
+                        onStartVoice = { viewModel.startVoice() },
+                        onStopVoice = { viewModel.stopVoice() },
+                        onToggleMute = { viewModel.toggleVoiceMute() },
+                        onPushToTalkChanged = { viewModel.setPushToTalkPressed(it) },
+                        onSendVoiceText = { viewModel.sendVoiceText(it) },
+                        onUpdateVoiceOptions = { inputMode, outputRoute, busNoiseGuard ->
+                            viewModel.updateVoiceOptions(inputMode, outputRoute, busNoiseGuard)
+                        },
+                        modifier = contentModifier,
+                    )
+
+                    AgentTab.AUDIT -> AuditScreen(
+                        entries = auditEntries,
+                        onClearLog = { viewModel.clearAuditLog() },
+                        onClearSessionApprovals = { viewModel.clearSessionApprovals() },
+                        modifier = contentModifier,
+                    )
+
+                    AgentTab.SETTINGS -> SettingsScreen(
+                        settings = settings,
+                        uiState = uiState,
+                        apiKeyPresent = apiKeyPresent,
+                        privilegeStatus = privilegeStatus,
+                        onSaveAndTestApiKey = { key ->
+                            viewModel.saveAndTestApiKey(key, completeOnboarding = false)
+                        },
+                        onClearApiKey = { viewModel.clearApiKey() },
+                        onUpdateModels = { textModel, liveModel, voiceName ->
+                            viewModel.updateModels(textModel, liveModel, voiceName)
+                        },
+                        onUpdatePrivilegePreference = { pref ->
+                            viewModel.updatePrivilegePreference(pref)
+                        },
+                        onRefreshPrivileges = { viewModel.refreshPrivileges(probeRoot = true) },
+                        onRequestShizuku = { viewModel.requestShizukuPermission() },
+                        onUpdateSecurityMode = { mode -> viewModel.updateSecurityMode(mode) },
+                        onClearSessionApprovals = { viewModel.clearSessionApprovals() },
+                        onUpdateVoiceOptions = { inputMode, outputRoute, busNoiseGuard ->
+                            viewModel.updateVoiceOptions(inputMode, outputRoute, busNoiseGuard)
+                        },
+                        modifier = contentModifier,
+                    )
+                }
+            }
+        }
+
+        // Security Confirmation Modal Overlay
+        pendingConfirmations.firstOrNull()?.let { request ->
+            ConfirmationModal(
+                request = request,
+                onDecision = { decision ->
+                    viewModel.resolveConfirmation(request.id, decision)
+                },
+            )
+        }
+
+        // Runtime / Special Permission Prompt Overlay
+        if (pendingConfirmations.isEmpty()) {
+            pendingPermissions.firstOrNull()?.let { prompt ->
+                PermissionPromptModal(
+                    request = prompt,
+                    onGrantClick = { handleGrantPermissionPrompt(prompt) },
+                    onDenyClick = { viewModel.resolvePermissionPrompt(prompt.id, false) },
+                )
+            }
+        }
+    }
+}
