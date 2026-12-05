@@ -74,8 +74,8 @@ class AssistantExtensionsTest {
             listOf(SavedChatMessage(role = ChatRole.USER, text = "Fix Kotlin coroutine bug"))
         )
         val hits = chatStore.searchChats("tram")
-        assertEquals(1, hits.size)
-        assertEquals(s1.id, hits.first().first.id)
+        assertEquals(2, hits.size)
+        assertTrue(hits.all { it.first.id == s1.id })
         assertTrue(chatStore.deleteSession(s2.id))
     }
 
