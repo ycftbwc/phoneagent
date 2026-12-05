@@ -49,6 +49,9 @@ class AssistantTools(
     private val permissionBroker: PermissionBroker,
     private val contextCollector: DeviceContextCollector,
     private val settingsProvider: () -> AgentSettings,
+    private val screenCaptureManager: ScreenCaptureManager? = null,
+    private val liveScreenFrameSink: ((ByteArray) -> Boolean)? = null,
+    private val visionScreenAnalyzer: (suspend (ByteArray, String) -> String?)? = null,
 ) {
     fun getDeviceStatus(): ToolExecutionResult {
         val snapshot = contextCollector.collect(commandExecutor.status.value)
@@ -819,6 +822,52 @@ class AssistantTools(
             rationale = "Enable PhoneAgent Notification Listener to read notifications.",
         )
         return failureResult("Notification listener is not connected")
+    }
+
+    suspend fun seeScreen(question: String? = null): ToolExecutionResult {
+        val manager = screenCaptureManager
+        if (manager != null) {
+            val capture = manager.captureOnce(maxDim = 1024, quality = 72)
+            val jpegBytes = capture.jpegBytes
+            if (capture.ok && jpegBytes != null && jpegBytes.isNotEmpty()) {
+                val sentToLive = liveScreenFrameSink?.invoke(jpegBytes) == true
+                if (sentToLive) {
+                    val uiFallback = getScreenUi()
+                    val uiHint = if (uiFallback.ok) uiFallback.output.toString().take(1500) else ""
+                    return ToolExecutionResult(
+                        ok = true,
+                        output = buildJsonObject {
+                            put("sentVideoFrameToLive", true)
+                            put("captureSource", capture.source)
+                            put("jpegBytes", jpegBytes.size)
+                            if (uiHint.isNotBlank()) put("uiSummary", uiHint)
+                        },
+                        displaySummary = "Sent live screen frame via ${capture.source}",
+                        usedBackend = capture.source,
+                    )
+                }
+
+                val prompt = question?.takeIf { it.isNotBlank() }
+                    ?: "Describe and read all important text, UI controls, notifications, or errors visible on this phone screen concisely."
+                val visionText = runCatching {
+                    visionScreenAnalyzer?.invoke(jpegBytes, prompt)
+                }.getOrNull()
+                if (!visionText.isNullOrBlank()) {
+                    return ToolExecutionResult(
+                        ok = true,
+                        output = buildJsonObject {
+                            put("captureSource", capture.source)
+                            put("visualReading", SecretRedactor.redact(visionText))
+                        },
+                        displaySummary = "Read screen visually via ${capture.source}",
+                        usedBackend = capture.source,
+                    )
+                }
+            }
+        }
+
+        // Fall back to Accessibility / uiautomator text hierarchy
+        return getScreenUi()
     }
 
     suspend fun getScreenUi(): ToolExecutionResult {

@@ -112,6 +112,21 @@ class CommandExecutor(
         return backend to result
     }
 
+    suspend fun captureScreenJpeg(
+        preference: PrivilegePreference,
+        maxDim: Int = 1024,
+        quality: Int = 72,
+    ): Pair<PrivilegeBackend, ByteArray?> {
+        shizukuController.refreshStatus()
+        val backend = resolveBackend(preference)
+        val bytes = when (backend) {
+            PrivilegeBackend.SHIZUKU -> shizukuController.captureScreenJpeg(maxDim, quality)
+            PrivilegeBackend.ROOT -> rootController.captureScreenJpeg(maxDim, quality)
+            PrivilegeBackend.NONE -> null
+        }
+        return backend to bytes
+    }
+
     private fun buildIdentityLabel(
         backend: PrivilegeBackend,
         shizuku: ShizukuStatus,

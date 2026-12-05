@@ -17,6 +17,7 @@ data class RiskAssessment(
 object CommandRiskClassifier {
 
     private val SAFE_TOOL_NAMES = setOf(
+        "volume_control",
         "set_volume",
         "get_volume",
         "media_control",
@@ -26,13 +27,16 @@ object CommandRiskClassifier {
         "get_device_status",
         "list_apps",
         "launch_app",
+        "open_url",
         "get_battery",
         "search_contacts",
         "query_calendar",
         "read_notifications",
         "get_screen_ui",
+        "see_screen",
         "set_dnd",
         "set_brightness",
+        "toggle_connectivity",
     )
 
     private val HIGH_RISK_TOOL_NAMES = setOf(

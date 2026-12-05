@@ -1,10 +1,13 @@
 package dev.phoneagent.app.shizuku
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Process
 import androidx.annotation.Keep
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 import kotlin.system.exitProcess
 
 @Keep
@@ -83,6 +86,56 @@ class PrivilegedUserService : IPhoneAgentService.Stub() {
         }
     }
 
+    override fun captureScreenJpeg(maxDim: Int, quality: Int): ByteArray? {
+        var process: java.lang.Process? = null
+        return try {
+            process = ProcessBuilder("/system/bin/screencap", "-p").start()
+            val rawPng = readBoundedBytes(process.inputStream, MAX_SCREENSHOT_BYTES)
+            process.waitFor(5_000L, TimeUnit.MILLISECONDS)
+            if (rawPng.isEmpty()) return null
+            val decoded = BitmapFactory.decodeByteArray(rawPng, 0, rawPng.size) ?: return null
+            encodeBitmapToScaledJpeg(decoded, maxDim.coerceIn(320, 1920), quality.coerceIn(40, 95))
+        } catch (_: Throwable) {
+            process?.destroyForcibly()
+            null
+        }
+    }
+
+    private fun readBoundedBytes(stream: InputStream, maxBytes: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        stream.use { input ->
+            while (out.size() < maxBytes) {
+                val read = input.read(buf, 0, minOf(buf.size, maxBytes - out.size()))
+                if (read <= 0) break
+                out.write(buf, 0, read)
+            }
+        }
+        return out.toByteArray()
+    }
+
+    private fun encodeBitmapToScaledJpeg(bitmap: Bitmap, maxDim: Int, quality: Int): ByteArray {
+        val w = bitmap.width
+        val h = bitmap.height
+        val scaled = if (w > maxDim || h > maxDim) {
+            val scale = maxDim.toFloat() / maxOf(w, h).toFloat()
+            val nw = (w * scale).roundToInt().coerceAtLeast(1)
+            val nh = (h * scale).roundToInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(bitmap, nw, nh, true).also {
+                if (it !== bitmap) bitmap.recycle()
+            }
+        } else {
+            bitmap
+        }
+        return try {
+            val baos = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+            baos.toByteArray()
+        } finally {
+            scaled.recycle()
+        }
+    }
+
     override fun destroy() {
         exitProcess(0)
     }
@@ -123,6 +176,7 @@ class PrivilegedUserService : IPhoneAgentService.Stub() {
 
     companion object {
         private const val MAX_OUTPUT_BYTES = 64 * 1024
+        private const val MAX_SCREENSHOT_BYTES = 16 * 1024 * 1024
         private const val MIN_TIMEOUT_MS = 500L
         private const val MAX_TIMEOUT_MS = 120_000L
         private const val JOIN_TIMEOUT_MS = 2_000L

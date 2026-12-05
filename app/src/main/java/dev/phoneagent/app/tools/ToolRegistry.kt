@@ -32,6 +32,9 @@ class ToolRegistry(
     contextCollector: DeviceContextCollector,
     private val auditLogStore: AuditLogStore,
     private val settingsProvider: () -> AgentSettings,
+    screenCaptureManager: ScreenCaptureManager? = null,
+    liveScreenFrameSink: ((ByteArray) -> Boolean)? = null,
+    visionScreenAnalyzer: (suspend (ByteArray, String) -> String?)? = null,
 ) : AgentToolDispatcher {
 
     private val tools = AssistantTools(
@@ -40,6 +43,9 @@ class ToolRegistry(
         permissionBroker = permissionBroker,
         contextCollector = contextCollector,
         settingsProvider = settingsProvider,
+        screenCaptureManager = screenCaptureManager,
+        liveScreenFrameSink = liveScreenFrameSink,
+        visionScreenAnalyzer = visionScreenAnalyzer,
     )
 
     override fun toolDeclarations(): List<ToolDeclarationSpec> = listOf(
@@ -214,6 +220,15 @@ class ToolRegistry(
             parametersSchema = schema(
                 properties = mapOf(
                     "limit" to prop("integer", "Maximum number of notifications to return (default 15)"),
+                ),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "see_screen",
+            description = "Capture a fresh screenshot of the user's screen and send it visually to Gemini Live (or analyze it visually in chat), falling back to UI hierarchy.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "question" to prop("string", "Optional specific question about what is on the screen"),
                 ),
             ),
         ),
@@ -400,6 +415,9 @@ class ToolRegistry(
             )
             "read_notifications" -> tools.readNotifications(
                 limit = args.int("limit") ?: 15,
+            )
+            "see_screen" -> tools.seeScreen(
+                question = args.str("question"),
             )
             "get_screen_ui" -> tools.getScreenUi()
             "ui_interact" -> tools.uiInteract(

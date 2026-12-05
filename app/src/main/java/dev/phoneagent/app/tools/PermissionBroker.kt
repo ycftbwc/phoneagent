@@ -1,5 +1,6 @@
 package dev.phoneagent.app.tools
 
+import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -12,6 +13,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import dev.phoneagent.app.MainActivity
 import dev.phoneagent.app.PhoneAgentApplication
+import dev.phoneagent.app.service.PhoneAgentAccessibilityService
+import dev.phoneagent.app.service.PhoneAgentNotificationListener
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,6 +40,29 @@ data class PermissionPromptRequest(
     val specialPermission: SpecialPermissionKind? = null,
 )
 
+data class PermissionStatusSummary(
+    val runtimeGranted: Int,
+    val runtimeTotal: Int,
+    val canWriteSettings: Boolean,
+    val canNotificationPolicy: Boolean,
+    val canDrawOverlays: Boolean,
+    val notificationListenerEnabled: Boolean,
+    val accessibilityEnabled: Boolean,
+) {
+    val totalGranted: Int
+        get() = runtimeGranted +
+            listOf(
+                canWriteSettings,
+                canNotificationPolicy,
+                canDrawOverlays,
+                notificationListenerEnabled,
+                accessibilityEnabled,
+            ).count { it }
+
+    val totalCount: Int
+        get() = runtimeTotal + 5
+}
+
 class PermissionBroker(private val context: Context) {
     private val _pendingPrompts = MutableStateFlow<List<PermissionPromptRequest>>(emptyList())
     val pendingPrompts: StateFlow<List<PermissionPromptRequest>> = _pendingPrompts.asStateFlow()
@@ -56,6 +82,42 @@ class PermissionBroker(private val context: Context) {
     fun canWriteSettings(): Boolean = Settings.System.canWrite(context)
 
     fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(context)
+
+    fun canAccessNotificationPolicy(): Boolean {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        return nm?.isNotificationPolicyAccessGranted == true
+    }
+
+    fun allRuntimePermissions(): List<String> = buildList {
+        add(Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        add(Manifest.permission.READ_CONTACTS)
+        add(Manifest.permission.READ_CALENDAR)
+        add(Manifest.permission.WRITE_CALENDAR)
+        add(Manifest.permission.CALL_PHONE)
+        add(Manifest.permission.SEND_SMS)
+        add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        add(Manifest.permission.ACCESS_FINE_LOCATION)
+    }
+
+    fun missingRuntimePermissions(): List<String> =
+        allRuntimePermissions().filter { !hasPermission(it) }
+
+    fun inspectStatusSummary(): PermissionStatusSummary {
+        val allRuntime = allRuntimePermissions()
+        val grantedCount = allRuntime.count { hasPermission(it) }
+        return PermissionStatusSummary(
+            runtimeGranted = grantedCount,
+            runtimeTotal = allRuntime.size,
+            canWriteSettings = canWriteSettings(),
+            canNotificationPolicy = canAccessNotificationPolicy(),
+            canDrawOverlays = canDrawOverlays(),
+            notificationListenerEnabled = PhoneAgentNotificationListener.isConnected.value,
+            accessibilityEnabled = PhoneAgentAccessibilityService.isServiceConnected(),
+        )
+    }
 
     suspend fun requestRuntimePermissions(
         permissions: List<String>,

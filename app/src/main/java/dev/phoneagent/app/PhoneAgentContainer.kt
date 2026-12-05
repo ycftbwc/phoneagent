@@ -12,12 +12,14 @@ import dev.phoneagent.app.data.SettingsRepository
 import dev.phoneagent.app.gemini.GeminiApiKeyValidator
 import dev.phoneagent.app.gemini.GeminiLiveVoiceClient
 import dev.phoneagent.app.gemini.GeminiTextAgent
+import dev.phoneagent.app.gemini.ImageAttachment
 import dev.phoneagent.app.privilege.CommandExecutor
 import dev.phoneagent.app.privilege.RootController
 import dev.phoneagent.app.security.ConfirmationGate
 import dev.phoneagent.app.shizuku.ShizukuController
 import dev.phoneagent.app.tools.DeviceContextCollector
 import dev.phoneagent.app.tools.PermissionBroker
+import dev.phoneagent.app.tools.ScreenCaptureManager
 import dev.phoneagent.app.tools.ToolRegistry
 import dev.phoneagent.app.voice.VoiceAudioEngine
 import dev.phoneagent.app.voice.VoiceSessionController
@@ -93,9 +95,18 @@ class PhoneAgentContainer(context: Context) {
     val permissionBroker = PermissionBroker(appContext)
 
     val shizukuController = ShizukuController(appContext).apply { initialize() }
-    val rootController = RootController()
+    val rootController = RootController(appContext)
     val commandExecutor = CommandExecutor(appContext, shizukuController, rootController)
     val contextCollector = DeviceContextCollector(appContext)
+    val screenCaptureManager = ScreenCaptureManager(
+        context = appContext,
+        commandExecutor = commandExecutor,
+        settingsProvider = { currentSettings.value },
+    )
+
+    val keyValidator = GeminiApiKeyValidator(httpClient)
+    val textAgent = GeminiTextAgent(httpClient)
+    val liveVoiceClient = GeminiLiveVoiceClient(httpClient)
 
     val toolRegistry = ToolRegistry(
         context = appContext,
@@ -105,11 +116,31 @@ class PhoneAgentContainer(context: Context) {
         contextCollector = contextCollector,
         auditLogStore = auditLogStore,
         settingsProvider = { currentSettings.value },
+        screenCaptureManager = screenCaptureManager,
+        liveScreenFrameSink = { jpegBytes ->
+            if (liveVoiceClient.isSetupComplete.value) {
+                liveVoiceClient.sendVideoFrame(jpegBytes)
+                true
+            } else {
+                false
+            }
+        },
+        visionScreenAnalyzer = { jpegBytes, prompt ->
+            val key = settingsRepository.getApiKey()?.trim().orEmpty()
+            if (key.isEmpty()) null
+            else {
+                textAgent.runTurn(
+                    apiKey = key,
+                    model = currentSettings.value.textModel,
+                    userMessage = prompt,
+                    thinkingLevel = "low",
+                    imageAttachment = ImageAttachment(jpegBytes, "image/jpeg"),
+                    toolDispatcher = null,
+                    maxSteps = 1,
+                ).text
+            }
+        },
     )
-
-    val keyValidator = GeminiApiKeyValidator(httpClient)
-    val textAgent = GeminiTextAgent(httpClient)
-    val liveVoiceClient = GeminiLiveVoiceClient(httpClient)
     val voiceAudioEngine = VoiceAudioEngine(appContext)
 
     val voiceController = VoiceSessionController(
@@ -119,6 +150,7 @@ class PhoneAgentContainer(context: Context) {
         toolDispatcher = toolRegistry,
         contextCollector = contextCollector,
         commandExecutor = commandExecutor,
+        screenCaptureManager = screenCaptureManager,
         settingsProvider = { currentSettings.value },
         apiKeyProvider = { settingsRepository.getApiKey() },
     )

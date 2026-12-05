@@ -34,17 +34,24 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
 import dev.phoneagent.app.tools.PermissionPromptRequest
 import dev.phoneagent.app.tools.SpecialPermissionKind
 import dev.phoneagent.app.ui.PhoneAgentViewModel
@@ -96,6 +103,20 @@ private fun PhoneAgentRoot(
     val auditEntries by viewModel.auditEntries.collectAsStateWithLifecycle()
     val pendingConfirmations by viewModel.pendingConfirmations.collectAsStateWithLifecycle()
     val pendingPermissions by viewModel.pendingPermissions.collectAsStateWithLifecycle()
+    val permissionSummary by viewModel.permissionSummary.collectAsStateWithLifecycle()
+    val permissionStatusNote by viewModel.permissionStatusNote.collectAsStateWithLifecycle()
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val uiScope = rememberCoroutineScope()
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshPermissionSummary()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var currentTab by rememberSaveable {
         mutableStateOf(if (startOnVoice) AgentTab.VOICE else AgentTab.CHAT)
@@ -103,6 +124,84 @@ private fun PhoneAgentRoot(
 
     // Track active permission prompt ID for ActivityResult callbacks
     var activePermissionPrompt by remember { mutableStateOf<PermissionPromptRequest?>(null) }
+
+    // Guided batch "Give All Permissions" queue for special Settings screens
+    val specialSettingsQueue = remember { mutableStateListOf<SpecialPermissionKind>() }
+
+    lateinit var launchNextSpecialFromQueue: () -> Unit
+
+    val queuedSpecialLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.refreshPermissionSummary()
+        launchNextSpecialFromQueue()
+    }
+
+    launchNextSpecialFromQueue = {
+        viewModel.refreshPermissionSummary()
+        val next = specialSettingsQueue.removeFirstOrNull()
+        if (next == null) {
+            val s = viewModel.permissionSummary.value
+            viewModel.setPermissionStatusNote(
+                "Permission check finished (${s.totalGranted}/${s.totalCount} active)."
+            )
+        } else {
+            val intent = when (next) {
+                SpecialPermissionKind.WRITE_SETTINGS -> Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply {
+                    data = Uri.parse("package:${context.packageName}")
+                }
+                SpecialPermissionKind.NOTIFICATION_POLICY ->
+                    Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+                SpecialPermissionKind.OVERLAY -> Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
+                    data = Uri.parse("package:${context.packageName}")
+                }
+                SpecialPermissionKind.NOTIFICATION_LISTENER ->
+                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                SpecialPermissionKind.ACCESSIBILITY ->
+                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                SpecialPermissionKind.SHIZUKU -> null
+            }
+            if (intent != null) {
+                runCatching { queuedSpecialLauncher.launch(intent) }
+                    .onFailure { launchNextSpecialFromQueue() }
+            } else {
+                launchNextSpecialFromQueue()
+            }
+        }
+    }
+
+    val batchRuntimePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        viewModel.refreshPermissionSummary()
+        val summary = viewModel.permissionSummary.value
+        specialSettingsQueue.clear()
+        if (!summary.canWriteSettings) specialSettingsQueue.add(SpecialPermissionKind.WRITE_SETTINGS)
+        if (!summary.canNotificationPolicy) specialSettingsQueue.add(SpecialPermissionKind.NOTIFICATION_POLICY)
+        if (!summary.canDrawOverlays) specialSettingsQueue.add(SpecialPermissionKind.OVERLAY)
+        if (!summary.notificationListenerEnabled) specialSettingsQueue.add(SpecialPermissionKind.NOTIFICATION_LISTENER)
+        launchNextSpecialFromQueue()
+    }
+
+    fun startGiveAllPermissions() {
+        uiScope.launch {
+            viewModel.grantAllViaPrivilegeIfPossible()
+            val missingRuntime = viewModel.missingRuntimePermissions()
+            if (missingRuntime.isNotEmpty()) {
+                batchRuntimePermissionLauncher.launch(missingRuntime.toTypedArray())
+            } else {
+                val summary = viewModel.permissionSummary.value
+                specialSettingsQueue.clear()
+                if (!summary.canWriteSettings) specialSettingsQueue.add(SpecialPermissionKind.WRITE_SETTINGS)
+                if (!summary.canNotificationPolicy) specialSettingsQueue.add(SpecialPermissionKind.NOTIFICATION_POLICY)
+                if (!summary.canDrawOverlays) specialSettingsQueue.add(SpecialPermissionKind.OVERLAY)
+                if (!summary.notificationListenerEnabled) specialSettingsQueue.add(SpecialPermissionKind.NOTIFICATION_LISTENER)
+                if (specialSettingsQueue.isNotEmpty()) {
+                    launchNextSpecialFromQueue()
+                }
+            }
+        }
+    }
 
     val runtimePermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -290,6 +389,13 @@ private fun PhoneAgentRoot(
                         onUpdateVoiceOptions = { inputMode, outputRoute, busNoiseGuard ->
                             viewModel.updateVoiceOptions(inputMode, outputRoute, busNoiseGuard)
                         },
+                        hasZeroPromptScreenCapture = { viewModel.hasZeroPromptScreenCapture() },
+                        onCreateMediaProjectionIntent = { viewModel.createMediaProjectionIntent() },
+                        onStartScreenShareDirect = { viewModel.startScreenShareDirect() },
+                        onStopScreenShare = { viewModel.stopScreenShare() },
+                        onAttachMediaProjectionAndShare = { code, data ->
+                            viewModel.attachMediaProjectionAndShare(code, data)
+                        },
                         modifier = contentModifier,
                     )
 
@@ -305,6 +411,8 @@ private fun PhoneAgentRoot(
                         uiState = uiState,
                         apiKeyPresent = apiKeyPresent,
                         privilegeStatus = privilegeStatus,
+                        permissionSummary = permissionSummary,
+                        permissionStatusNote = permissionStatusNote,
                         onSaveAndTestApiKey = { key ->
                             viewModel.saveAndTestApiKey(key, completeOnboarding = false)
                         },
@@ -320,6 +428,7 @@ private fun PhoneAgentRoot(
                         },
                         onRefreshPrivileges = { viewModel.refreshPrivileges(probeRoot = true) },
                         onRequestShizuku = { viewModel.requestShizukuPermission() },
+                        onGrantAllPermissions = { startGiveAllPermissions() },
                         onUpdateSecurityMode = { mode -> viewModel.updateSecurityMode(mode) },
                         onClearSessionApprovals = { viewModel.clearSessionApprovals() },
                         onUpdateVoiceOptions = { inputMode, outputRoute, busNoiseGuard ->

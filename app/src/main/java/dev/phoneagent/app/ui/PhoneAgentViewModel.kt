@@ -1,6 +1,7 @@
 package dev.phoneagent.app.ui
 
 import android.app.Application
+import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.phoneagent.app.PhoneAgentApplication
@@ -13,11 +14,14 @@ import dev.phoneagent.app.data.VoiceOutputRoute
 import dev.phoneagent.app.gemini.ChatMessage
 import dev.phoneagent.app.gemini.ChatRole
 import dev.phoneagent.app.gemini.ToolTraceItem
+import dev.phoneagent.app.privilege.PrivilegeBackend
 import dev.phoneagent.app.privilege.PrivilegeSnapshot
 import dev.phoneagent.app.security.ConfirmationDecision
 import dev.phoneagent.app.security.ConfirmationRequest
 import dev.phoneagent.app.security.SecretRedactor
+import dev.phoneagent.app.service.PhoneAgentNotificationListener
 import dev.phoneagent.app.tools.PermissionPromptRequest
+import dev.phoneagent.app.tools.PermissionStatusSummary
 import dev.phoneagent.app.voice.VoiceUiState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -58,10 +62,59 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
     private val _uiState = MutableStateFlow(AssistantUiState())
     val uiState: StateFlow<AssistantUiState> = _uiState.asStateFlow()
 
+    private val _permissionSummary = MutableStateFlow(container.permissionBroker.inspectStatusSummary())
+    val permissionSummary: StateFlow<PermissionStatusSummary> = _permissionSummary.asStateFlow()
+
+    private val _permissionStatusNote = MutableStateFlow<String?>(null)
+    val permissionStatusNote: StateFlow<String?> = _permissionStatusNote.asStateFlow()
+
     private var nextMsgId = 1L
 
     init {
         refreshPrivileges(probeRoot = false)
+        refreshPermissionSummary()
+    }
+
+    fun refreshPermissionSummary() {
+        _permissionSummary.value = container.permissionBroker.inspectStatusSummary()
+    }
+
+    fun missingRuntimePermissions(): List<String> =
+        container.permissionBroker.missingRuntimePermissions()
+
+    suspend fun grantAllViaPrivilegeIfPossible(): Boolean {
+        val pref = settings.value.privilegePreference
+        val backend = container.commandExecutor.resolveBackend(pref)
+        if (backend != PrivilegeBackend.SHIZUKU && backend != PrivilegeBackend.ROOT) {
+            refreshPermissionSummary()
+            return false
+        }
+
+        val pkg = getApplication<Application>().packageName
+        val listenerComp = "$pkg/${PhoneAgentNotificationListener::class.java.name}"
+        val commands = buildList {
+            for (perm in container.permissionBroker.missingRuntimePermissions()) {
+                add("pm grant $pkg $perm")
+            }
+            add("appops set $pkg SYSTEM_ALERT_WINDOW allow")
+            add("appops set $pkg WRITE_SETTINGS allow")
+            add("cmd notification allow_dnd $pkg || true")
+            add("cmd notification allow_listener $listenerComp || true")
+        }
+        val script = commands.joinToString("; ")
+        val (used, res) = container.commandExecutor.exec(script, pref, timeoutMs = 20_000L)
+        refreshPermissionSummary()
+        val summary = _permissionSummary.value
+        _permissionStatusNote.value = if (res.exitCode == 0) {
+            "Applied permissions via ${used.name} (${summary.totalGranted}/${summary.totalCount} active)."
+        } else {
+            "Privileged grant finished (${summary.totalGranted}/${summary.totalCount} active)."
+        }
+        return true
+    }
+
+    fun setPermissionStatusNote(note: String?) {
+        _permissionStatusNote.value = note
     }
 
     fun refreshPrivileges(probeRoot: Boolean = true) {
@@ -244,6 +297,24 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
 
     fun sendVoiceText(text: String) {
         container.voiceController.sendQuickText(text)
+    }
+
+    fun hasZeroPromptScreenCapture(): Boolean =
+        container.voiceController.hasZeroPromptScreenCapture()
+
+    fun createMediaProjectionIntent(): Intent =
+        container.voiceController.createMediaProjectionIntent()
+
+    fun startScreenShareDirect() {
+        container.voiceController.startScreenSharingDirect()
+    }
+
+    fun stopScreenShare() {
+        container.voiceController.stopScreenSharing()
+    }
+
+    fun attachMediaProjectionAndShare(resultCode: Int, data: Intent) {
+        container.voiceController.attachMediaProjectionAndShare(resultCode, data)
     }
 
     fun updateSecurityMode(mode: SecurityMode) {

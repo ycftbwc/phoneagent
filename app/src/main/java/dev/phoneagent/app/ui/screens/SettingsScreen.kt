@@ -73,6 +73,7 @@ import dev.phoneagent.app.data.SecurityMode
 import dev.phoneagent.app.data.VoiceInputMode
 import dev.phoneagent.app.data.VoiceOutputRoute
 import dev.phoneagent.app.privilege.PrivilegeSnapshot
+import dev.phoneagent.app.tools.PermissionStatusSummary
 import dev.phoneagent.app.ui.AssistantUiState
 import dev.phoneagent.app.ui.theme.CyanAccent
 import dev.phoneagent.app.ui.theme.EmeraldSafe
@@ -96,6 +97,8 @@ fun SettingsScreen(
     uiState: AssistantUiState,
     apiKeyPresent: Boolean,
     privilegeStatus: PrivilegeSnapshot,
+    permissionSummary: PermissionStatusSummary,
+    permissionStatusNote: String?,
     onSaveAndTestApiKey: (String) -> Unit,
     onClearApiKey: () -> Unit,
     onUpdateModels: (String, String, String) -> Unit,
@@ -103,6 +106,7 @@ fun SettingsScreen(
     onUpdatePrivilegePreference: (PrivilegePreference) -> Unit,
     onRefreshPrivileges: () -> Unit,
     onRequestShizuku: () -> Unit,
+    onGrantAllPermissions: () -> Unit,
     onUpdateSecurityMode: (SecurityMode) -> Unit,
     onClearSessionApprovals: () -> Unit,
     onUpdateVoiceOptions: (VoiceInputMode, VoiceOutputRoute, Boolean) -> Unit,
@@ -476,6 +480,45 @@ fun SettingsScreen(
                         "Enable Display Over Other Apps (for Background Launches)"
                     },
                     fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            // One-tap Grant All Permissions section
+            Text(
+                text = "Permissions Active: ${permissionSummary.totalGranted} / ${permissionSummary.totalCount} " +
+                    "(Runtime ${permissionSummary.runtimeGranted}/${permissionSummary.runtimeTotal})",
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (permissionSummary.totalGranted == permissionSummary.totalCount) {
+                    EmeraldSafe
+                } else {
+                    TextSecondary
+                },
+                fontWeight = FontWeight.SemiBold,
+            )
+
+            if (!permissionStatusNote.isNullOrBlank()) {
+                Text(
+                    text = permissionStatusNote,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = CyanAccent,
+                )
+            }
+
+            Button(
+                onClick = onGrantAllPermissions,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 58.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = EmeraldSafe,
+                    contentColor = Color(0xFF032117),
+                ),
+            ) {
+                Text(
+                    text = "Give All Permissions",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
                 )
             }
         }

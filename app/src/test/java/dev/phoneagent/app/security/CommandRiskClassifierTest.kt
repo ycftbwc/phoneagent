@@ -245,6 +245,14 @@ class CommandRiskClassifierTest {
         assertEquals(RiskLevel.SAFE, safeTool.level)
         assertTrue(safeTool.isWhitelisted)
 
+        val seeScreenTool = CommandRiskClassifier.classifyToolAction("see_screen", "question=read error")
+        assertEquals(RiskLevel.SAFE, seeScreenTool.level)
+        assertTrue(seeScreenTool.isWhitelisted)
+
+        val volumeCtrlTool = CommandRiskClassifier.classifyToolAction("volume_control", "action=mute")
+        assertEquals(RiskLevel.SAFE, volumeCtrlTool.level)
+        assertTrue(volumeCtrlTool.isWhitelisted)
+
         val flaggedSafeTool = CommandRiskClassifier.classifyToolAction(
             toolName = "launch_app",
             argsSummary = "com.bank.app",

@@ -326,6 +326,38 @@ class ShizukuController(context: Context) {
             }
         }
 
+    suspend fun captureScreenJpeg(maxDim: Int = 1024, quality: Int = 72): ByteArray? =
+        withContext(Dispatchers.IO) {
+            val svc = ensureBoundService() ?: return@withContext null
+            try {
+                svc.captureScreenJpeg(maxDim, quality)
+            } catch (_: Throwable) {
+                service = null
+                refreshStatus()
+                null
+            }
+        }
+
+    private suspend fun ensureBoundService(): IPhoneAgentService? {
+        val running = try { Shizuku.pingBinder() } catch (_: Throwable) { false }
+        if (!running) return null
+        val granted = try {
+            !Shizuku.isPreV11() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+        } catch (_: Throwable) { false }
+        if (!granted) return null
+        var svc = service?.takeIf {
+            try { it.asBinder().isBinderAlive } catch (_: Throwable) { false }
+        }
+        if (svc == null) {
+            bindServiceIfPermitted()
+            val deferred = pendingBindDeferred
+            if (deferred != null) {
+                svc = withTimeoutOrNull(BIND_WAIT_TIMEOUT_MS) { deferred.await() }
+            }
+        }
+        return svc
+    }
+
     private fun isShizukuManagerInstalled(): Boolean {
         return try {
             @Suppress("DEPRECATION")

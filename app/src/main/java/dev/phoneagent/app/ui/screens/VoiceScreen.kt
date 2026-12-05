@@ -1,6 +1,8 @@
 package dev.phoneagent.app.ui.screens
 
 import android.Manifest
+import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -36,7 +38,9 @@ import androidx.compose.material.icons.rounded.Headset
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.NoiseControlOff
+import androidx.compose.material.icons.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.StopScreenShare
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -97,11 +101,28 @@ fun VoiceScreen(
     onPushToTalkChanged: (Boolean) -> Unit,
     onSendVoiceText: (String) -> Unit,
     onUpdateVoiceOptions: (VoiceInputMode, VoiceOutputRoute, Boolean) -> Unit,
+    hasZeroPromptScreenCapture: () -> Boolean,
+    onCreateMediaProjectionIntent: () -> Intent,
+    onStartScreenShareDirect: () -> Unit,
+    onStopScreenShare: () -> Unit,
+    onAttachMediaProjectionAndShare: (Int, Intent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     var quickText by rememberSaveable { mutableStateOf("") }
     var permissionDeniedNote by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val mediaProjectionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            permissionDeniedNote = null
+            onAttachMediaProjectionAndShare(result.resultCode, data)
+        } else {
+            permissionDeniedNote = "Screen capture consent was cancelled."
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -244,7 +265,7 @@ fun VoiceScreen(
                         color = MidnightCard,
                         border = BorderStroke(1.dp, CyanAccent.copy(alpha = 0.4f)),
                         modifier = Modifier
-                            .heightIn(min = 52.dp)
+                            .heightIn(min = 54.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .clickable {
                                 val nextRoute = if (isSpeaker) {
@@ -260,7 +281,7 @@ fun VoiceScreen(
                             },
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
@@ -274,6 +295,52 @@ fun VoiceScreen(
                                 text = settings.voiceOutputRoute.label,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = TextPrimary,
+                            )
+                        }
+                    }
+
+                    // Live Visual Screen Share toggle
+                    val sharing = voiceState.screenSharing
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (sharing) CyanAccent.copy(alpha = 0.18f) else MidnightCard,
+                        border = BorderStroke(
+                            1.dp,
+                            if (sharing) CyanAccent else MidnightBorder,
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 54.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(enabled = isLive) {
+                                if (sharing) {
+                                    onStopScreenShare()
+                                } else if (hasZeroPromptScreenCapture()) {
+                                    onStartScreenShareDirect()
+                                } else {
+                                    mediaProjectionLauncher.launch(onCreateMediaProjectionIntent())
+                                }
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (sharing) Icons.Rounded.StopScreenShare else Icons.Rounded.ScreenShare,
+                                contentDescription = null,
+                                tint = if (sharing) CyanAccent else if (isLive) TextPrimary else TextSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = when {
+                                    sharing && !voiceState.screenShareSource.isNullOrBlank() ->
+                                        "Screen: ${voiceState.screenShareSource}"
+                                    sharing -> "Screen: ON"
+                                    else -> "Share Screen"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (sharing) CyanAccent else if (isLive) TextPrimary else TextSecondary,
                             )
                         }
                     }

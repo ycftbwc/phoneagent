@@ -2,6 +2,7 @@ package dev.phoneagent.app.privilege
 
 import android.content.Context
 import dev.phoneagent.app.shizuku.ExecResult
+import dev.phoneagent.app.tools.ScreenBitmapUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -132,6 +133,32 @@ class RootController(private val context: Context? = null) {
             )
         }
     }
+
+    suspend fun captureScreenJpeg(maxDim: Int = 1024, quality: Int = 72): ByteArray? =
+        withContext(Dispatchers.IO) {
+            val suPath = _status.value.suPath ?: findSuBinary() ?: return@withContext null
+            var process: Process? = null
+            try {
+                process = ProcessBuilder(suPath, "-c", "/system/bin/screencap -p")
+                    .redirectErrorStream(false)
+                    .start()
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                val maxBytes = 16 * 1024 * 1024
+                process.inputStream.use { stream ->
+                    while (out.size() < maxBytes) {
+                        val read = stream.read(buf, 0, minOf(buf.size, maxBytes - out.size()))
+                        if (read <= 0) break
+                        out.write(buf, 0, read)
+                    }
+                }
+                process.waitFor(5_000L, TimeUnit.MILLISECONDS)
+                ScreenBitmapUtils.pngBytesToScaledJpeg(out.toByteArray(), maxDim, quality)
+            } catch (_: Throwable) {
+                process?.destroyForcibly()
+                null
+            }
+        }
 
     private fun findSuBinary(): String? {
         for (path in COMMON_SU_PATHS) {

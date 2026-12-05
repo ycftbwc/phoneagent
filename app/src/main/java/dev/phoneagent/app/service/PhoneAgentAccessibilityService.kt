@@ -3,12 +3,17 @@ package dev.phoneagent.app.service
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import dev.phoneagent.app.tools.ScreenBitmapUtils
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
 data class UiNodeInfo(
@@ -153,6 +158,41 @@ class PhoneAgentAccessibilityService : AccessibilityService() {
             targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         } catch (_: Throwable) {
             false
+        }
+    }
+
+    suspend fun captureScreenshotJpeg(maxDim: Int = 1024, quality: Int = 72): ByteArray? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        return withTimeoutOrNull(4_000L) {
+            suspendCancellableCoroutine { cont ->
+                try {
+                    takeScreenshot(
+                        Display.DEFAULT_DISPLAY,
+                        mainExecutor,
+                        object : TakeScreenshotCallback {
+                            override fun onSuccess(screenshot: ScreenshotResult) {
+                                val bytes = try {
+                                    val hw = screenshot.hardwareBuffer
+                                    val wrapped = Bitmap.wrapHardwareBuffer(hw, screenshot.colorSpace)
+                                    val sw = wrapped?.copy(Bitmap.Config.ARGB_8888, false)
+                                    wrapped?.recycle()
+                                    hw.close()
+                                    sw?.let { ScreenBitmapUtils.bitmapToScaledJpeg(it, maxDim, quality) }
+                                } catch (_: Throwable) {
+                                    null
+                                }
+                                if (cont.isActive) cont.resume(bytes)
+                            }
+
+                            override fun onFailure(errorCode: Int) {
+                                if (cont.isActive) cont.resume(null)
+                            }
+                        }
+                    )
+                } catch (_: Throwable) {
+                    if (cont.isActive) cont.resume(null)
+                }
+            }
         }
     }
 
