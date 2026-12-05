@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationCompat
 import dev.phoneagent.app.data.AgentSettings
+import dev.phoneagent.app.data.AssistantMemoryStore
 import dev.phoneagent.app.data.AuditLogStore
 import dev.phoneagent.app.data.SettingsRepository
 import dev.phoneagent.app.gemini.GeminiApiKeyValidator
@@ -21,6 +22,7 @@ import dev.phoneagent.app.tools.DeviceContextCollector
 import dev.phoneagent.app.tools.PermissionBroker
 import dev.phoneagent.app.tools.ScreenCaptureManager
 import dev.phoneagent.app.tools.ToolRegistry
+import dev.phoneagent.app.tools.WebToolsHelper
 import dev.phoneagent.app.voice.VoiceAudioEngine
 import dev.phoneagent.app.voice.VoiceSessionController
 import kotlinx.coroutines.CoroutineScope
@@ -51,6 +53,7 @@ class PhoneAgentContainer(context: Context) {
     )
 
     val auditLogStore = AuditLogStore(appContext)
+    val memoryStore = AssistantMemoryStore(appContext)
     val confirmationGate = ConfirmationGate(
         onPromptEnqueued = { request ->
             val inFg = (appContext as? PhoneAgentApplication)?.isAppInForeground ?: true
@@ -107,6 +110,11 @@ class PhoneAgentContainer(context: Context) {
     val keyValidator = GeminiApiKeyValidator(httpClient)
     val textAgent = GeminiTextAgent(httpClient)
     val liveVoiceClient = GeminiLiveVoiceClient(httpClient)
+    val webToolsHelper = WebToolsHelper(
+        client = httpClient,
+        apiKeyProvider = { settingsRepository.getApiKey() },
+        modelProvider = { currentSettings.value.textModel },
+    )
 
     val toolRegistry = ToolRegistry(
         context = appContext,
@@ -117,6 +125,8 @@ class PhoneAgentContainer(context: Context) {
         auditLogStore = auditLogStore,
         settingsProvider = { currentSettings.value },
         screenCaptureManager = screenCaptureManager,
+        memoryStore = memoryStore,
+        webToolsHelper = webToolsHelper,
         liveScreenFrameSink = { jpegBytes ->
             if (liveVoiceClient.isSetupComplete.value) {
                 liveVoiceClient.sendVideoFrame(jpegBytes)

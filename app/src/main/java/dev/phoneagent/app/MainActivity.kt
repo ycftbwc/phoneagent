@@ -372,7 +372,7 @@ private fun PhoneAgentRoot(
                         uiState = uiState,
                         settings = settings,
                         privilegeStatus = privilegeStatus,
-                        onSendMessage = { viewModel.sendMessage(it) },
+                        onSendMessage = { text, photo -> viewModel.sendMessage(text, photo) },
                         onClearChat = { viewModel.clearChat() },
                         onNavigateToVoice = { currentTab = AgentTab.VOICE },
                         modifier = contentModifier,
@@ -396,6 +396,7 @@ private fun PhoneAgentRoot(
                         onAttachMediaProjectionAndShare = { code, data ->
                             viewModel.attachMediaProjectionAndShare(code, data)
                         },
+                        onSendVoiceCameraFrame = { bytes -> viewModel.sendVoiceCameraFrame(bytes) },
                         modifier = contentModifier,
                     )
 

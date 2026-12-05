@@ -1079,7 +1079,7 @@ class AssistantTools(
         )
     }
 
-    private suspend fun startIntentSafely(
+    internal suspend fun startIntentSafely(
         intent: Intent,
         summary: String,
         output: JsonObject,
@@ -1222,13 +1222,13 @@ class AssistantTools(
         }
     }
 
-    private fun failureResult(message: String): ToolExecutionResult = ToolExecutionResult(
+    internal fun failureResult(message: String): ToolExecutionResult = ToolExecutionResult(
         ok = false,
         output = buildJsonObject { put("error", SecretRedactor.redact(message)) },
         displaySummary = SecretRedactor.redact(message),
         usedBackend = "Native",
     )
 
-    private fun shellQuote(value: String): String =
+    internal fun shellQuote(value: String): String =
         "'" + value.replace("'", "'\"'\"'") + "'"
 }

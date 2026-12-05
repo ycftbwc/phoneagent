@@ -253,6 +253,41 @@ class CommandRiskClassifierTest {
         assertEquals(RiskLevel.SAFE, volumeCtrlTool.level)
         assertTrue(volumeCtrlTool.isWhitelisted)
 
+        val safeNewTools = listOf(
+            "web_search",
+            "read_webpage",
+            "get_weather",
+            "get_location",
+            "manage_notes",
+            "manage_reminders",
+            "manage_routines",
+            "navigate_to",
+            "play_media",
+            "open_camera",
+            "manage_clock",
+            "set_ringer_mode",
+            "set_battery_saver",
+            "clipboard_control",
+            "take_screenshot",
+        )
+        safeNewTools.forEach { name ->
+            val assessed = CommandRiskClassifier.classifyToolAction(name, "sample")
+            assertEquals("Expected SAFE for $name", RiskLevel.SAFE, assessed.level)
+            assertTrue("Expected whitelisted for $name", assessed.isWhitelisted)
+        }
+
+        val appMsgTool = CommandRiskClassifier.classifyToolAction("send_app_message", "app=whatsapp")
+        assertEquals(RiskLevel.MODERATE, appMsgTool.level)
+        assertFalse(appMsgTool.isWhitelisted)
+
+        val lockTool = CommandRiskClassifier.classifyToolAction("device_power", "action=lock_screen")
+        assertEquals(RiskLevel.MODERATE, lockTool.level)
+        assertFalse(lockTool.isWhitelisted)
+
+        val rebootTool = CommandRiskClassifier.classifyToolAction("device_power", "action=reboot")
+        assertEquals(RiskLevel.CRITICAL, rebootTool.level)
+        assertFalse(rebootTool.isWhitelisted)
+
         val flaggedSafeTool = CommandRiskClassifier.classifyToolAction(
             toolName = "launch_app",
             argsSummary = "com.bank.app",

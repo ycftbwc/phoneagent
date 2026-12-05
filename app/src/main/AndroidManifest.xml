@@ -111,6 +111,12 @@
             </intent-filter>
         </service>
 
+        <!-- Scheduled Reminders Broadcast Receiver -->
+        <receiver
+            android:name=".service.ReminderReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
     </application>
 
 </manifest>

@@ -178,6 +178,15 @@ class VoiceSessionController(
         }
     }
 
+    fun sendCameraSnap(jpegBytes: ByteArray) {
+        if (_state.value.connectionState == VoiceConnectionState.LIVE && jpegBytes.isNotEmpty()) {
+            liveClient.sendVideoFrame(jpegBytes)
+            _state.update {
+                it.copy(lastToolNote = "Camera photo sent to Gemini Live")
+            }
+        }
+    }
+
     fun hasZeroPromptScreenCapture(): Boolean = screenCaptureManager.hasZeroPromptCapture()
 
     fun createMediaProjectionIntent(): Intent = screenCaptureManager.createScreenCaptureIntent()
@@ -392,8 +401,9 @@ class VoiceSessionController(
     ): String = """
         You are PhoneAgent Voice, a fast, concise, deeply integrated Android assistant running on the user's phone.
         The user may be commuting (on a bus, metro, or walking), so keep spoken replies crisp, natural, and direct.
-        Use your declared tools whenever asked to check device info, control volume/media/brightness/DND/flashlight, set alarms/timers, open apps, check notifications/calendar/contacts, inspect or tap the screen, or run shell commands via Shizuku/root.
+        Use your declared tools whenever asked to check device info, weather, web search, webpages, notes/shopping lists, timed reminders, routines, maps navigation, playing music/media, messaging apps, camera, alarms/timers, volume/ringer/media/brightness/DND/battery-saver/flashlight, opening apps, notifications/calendar/contacts, clipboard, screenshots, screen inspection/tapping, or shell commands via Shizuku/root.
         If the user asks what is on their screen or asks you to read/look at the screen, call `see_screen` (which captures a fresh visual screenshot frame and sends it directly into this Live session, plus UI hierarchy context if available).
+        If the user invokes a routine (e.g. "Commute Mode", "Morning Briefing"), call `manage_routines(action="run", name=...)` and carry out the steps.
         Current security mode: ${settings.securityMode.name}.
         For run_shell in AUTO_AGENT mode, set agentMarkedRisky=true and explain agentRiskReason if a command could delete data, alter critical settings, or disrupt connectivity.
         Never read back sensitive credentials or tokens aloud.

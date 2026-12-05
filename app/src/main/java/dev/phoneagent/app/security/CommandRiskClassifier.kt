@@ -37,6 +37,21 @@ object CommandRiskClassifier {
         "set_dnd",
         "set_brightness",
         "toggle_connectivity",
+        "web_search",
+        "read_webpage",
+        "get_weather",
+        "get_location",
+        "manage_notes",
+        "manage_reminders",
+        "manage_routines",
+        "navigate_to",
+        "play_media",
+        "open_camera",
+        "manage_clock",
+        "set_ringer_mode",
+        "set_battery_saver",
+        "clipboard_control",
+        "take_screenshot",
     )
 
     private val HIGH_RISK_TOOL_NAMES = setOf(
@@ -46,6 +61,7 @@ object CommandRiskClassifier {
 
     private val MODERATE_TOOL_NAMES = setOf(
         "add_calendar_event",
+        "send_app_message",
     )
 
     private val SIMPLE_READONLY_COMMANDS = setOf(
@@ -381,6 +397,17 @@ object CommandRiskClassifier {
                 level = RiskLevel.SAFE,
                 isWhitelisted = true,
                 reason = "Whitelisted assistant tool: $normalizedTool",
+                normalizedCommand = normalizedSummary,
+            )
+        }
+
+        if (normalizedTool == "device_power") {
+            val lowerArgs = argsSummary.lowercase()
+            val isRebootOrShutdown = lowerArgs.contains("reboot") || lowerArgs.contains("shutdown") || lowerArgs.contains("power_off")
+            return RiskAssessment(
+                level = if (isRebootOrShutdown) RiskLevel.CRITICAL else RiskLevel.MODERATE,
+                isWhitelisted = false,
+                reason = if (isRebootOrShutdown) "Device reboot/shutdown requires explicit confirmation" else "Device screen lock action",
                 normalizedCommand = normalizedSummary,
             )
         }

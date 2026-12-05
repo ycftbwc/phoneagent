@@ -2,6 +2,7 @@ package dev.phoneagent.app.tools
 
 import android.content.Context
 import dev.phoneagent.app.data.AgentSettings
+import dev.phoneagent.app.data.AssistantMemoryStore
 import dev.phoneagent.app.data.AuditEntry
 import dev.phoneagent.app.data.AuditLogStore
 import dev.phoneagent.app.data.AuditOutcome
@@ -33,6 +34,12 @@ class ToolRegistry(
     private val auditLogStore: AuditLogStore,
     private val settingsProvider: () -> AgentSettings,
     screenCaptureManager: ScreenCaptureManager? = null,
+    memoryStore: AssistantMemoryStore = AssistantMemoryStore(context.applicationContext),
+    webToolsHelper: WebToolsHelper = WebToolsHelper(
+        client = okhttp3.OkHttpClient(),
+        apiKeyProvider = { null },
+        modelProvider = { AgentSettings.DEFAULT_TEXT_MODEL },
+    ),
     liveScreenFrameSink: ((ByteArray) -> Boolean)? = null,
     visionScreenAnalyzer: (suspend (ByteArray, String) -> String?)? = null,
 ) : AgentToolDispatcher {
@@ -46,6 +53,17 @@ class ToolRegistry(
         screenCaptureManager = screenCaptureManager,
         liveScreenFrameSink = liveScreenFrameSink,
         visionScreenAnalyzer = visionScreenAnalyzer,
+    )
+
+    private val extendedTools = AssistantExtendedTools(
+        context = context.applicationContext,
+        baseTools = tools,
+        commandExecutor = commandExecutor,
+        permissionBroker = permissionBroker,
+        memoryStore = memoryStore,
+        webToolsHelper = webToolsHelper,
+        screenCaptureManager = screenCaptureManager,
+        settingsProvider = settingsProvider,
     )
 
     override fun toolDeclarations(): List<ToolDeclarationSpec> = listOf(
@@ -264,6 +282,166 @@ class ToolRegistry(
             ),
         ),
         ToolDeclarationSpec(
+            name = "web_search",
+            description = "Search the live web using Google Search grounding for current news, facts, sports scores, conversions, or transit info.",
+            parametersSchema = schema(
+                properties = mapOf("query" to prop("string", "Search query")),
+                required = listOf("query"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "read_webpage",
+            description = "Fetch and read text from a public HTTP/HTTPS webpage URL.",
+            parametersSchema = schema(
+                properties = mapOf("url" to prop("string", "Public https:// or http:// URL")),
+                required = listOf("url"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "get_weather",
+            description = "Get live weather and 3-day forecast for a city or current device location.",
+            parametersSchema = schema(
+                properties = mapOf("location" to prop("string", "City or place name (omit for current location)")),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "get_location",
+            description = "Get the phone's current latitude and longitude coordinates.",
+            parametersSchema = schema(emptyMap()),
+        ),
+        ToolDeclarationSpec(
+            name = "manage_notes",
+            description = "Create, list, search, or delete notes and shopping/to-do lists.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "Action: add, list, search, delete"),
+                    "title" to prop("string", "Note title"),
+                    "content" to prop("string", "Note body or search query"),
+                    "list_name" to prop("string", "List name such as shopping, todo, general"),
+                    "id_or_title" to prop("string", "ID or title when deleting"),
+                ),
+                required = listOf("action"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "manage_reminders",
+            description = "Create, list, complete, or delete timed reminders that fire real Android notifications.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "Action: add, list, complete, delete"),
+                    "title" to prop("string", "Reminder text"),
+                    "minutes_from_now" to prop("integer", "Minutes from now to trigger"),
+                    "trigger_epoch_ms" to prop("integer", "Exact epoch ms to trigger"),
+                    "id_or_title" to prop("string", "ID or title for complete/delete"),
+                ),
+                required = listOf("action"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "manage_routines",
+            description = "List, load/run, save, or delete multi-step assistant routines (e.g. Commute Mode, Morning Briefing, Quiet Transit).",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "Action: list, run, save, delete"),
+                    "name" to prop("string", "Routine name"),
+                    "instructions" to prop("string", "Instructions for saving a routine"),
+                ),
+                required = listOf("action"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "navigate_to",
+            description = "Launch Maps directions to a destination by transit, walking, driving, or cycling.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "destination" to prop("string", "Address or place name"),
+                    "mode" to prop("string", "Travel mode: transit, walking, driving, bicycling"),
+                ),
+                required = listOf("destination"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "play_media",
+            description = "Play a specific song, artist, playlist, podcast, or video via Spotify, YouTube Music, or YouTube.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "query" to prop("string", "Song, artist, album, or video query"),
+                    "app" to prop("string", "Optional app: any, spotify, youtube_music, youtube"),
+                ),
+                required = listOf("query"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "send_app_message",
+            description = "Open a prefilled message draft in WhatsApp, Telegram, or Email.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "app" to prop("string", "App: whatsapp, telegram, or email"),
+                    "recipient" to prop("string", "Phone, @username, or email address"),
+                    "message" to prop("string", "Message body"),
+                    "subject" to prop("string", "Optional email subject"),
+                ),
+                required = listOf("app", "recipient", "message"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "open_camera",
+            description = "Open the phone camera for photo, selfie, or video.",
+            parametersSchema = schema(
+                properties = mapOf("mode" to prop("string", "Camera mode: photo, selfie, or video")),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "manage_clock",
+            description = "Show or dismiss active alarms and timers in the Clock app.",
+            parametersSchema = schema(
+                properties = mapOf("action" to prop("string", "Action: show_alarms, show_timers, dismiss_alarm, dismiss_timer")),
+                required = listOf("action"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "set_ringer_mode",
+            description = "Switch phone ringer between normal, vibrate, or silent.",
+            parametersSchema = schema(
+                properties = mapOf("mode" to prop("string", "Mode: normal, vibrate, or silent")),
+                required = listOf("mode"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "set_battery_saver",
+            description = "Enable/disable Battery Saver via Shizuku/Root or open Battery Saver settings.",
+            parametersSchema = schema(
+                properties = mapOf("enabled" to prop("boolean", "True to enable, false to disable")),
+                required = listOf("enabled"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "clipboard_control",
+            description = "Read or write the Android clipboard.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "Action: get or set"),
+                    "text" to prop("string", "Text to copy when action is set"),
+                ),
+                required = listOf("action"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "take_screenshot",
+            description = "Capture a screenshot of the current screen and save it to Pictures/PhoneAgent.",
+            parametersSchema = schema(
+                properties = mapOf("save_to_gallery" to prop("boolean", "Whether to save to Pictures/PhoneAgent (default true)")),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "device_power",
+            description = "Lock the screen, reboot, or shut down the device via Shizuku/Root.",
+            parametersSchema = schema(
+                properties = mapOf("action" to prop("string", "Action: lock_screen, reboot, or shutdown")),
+                required = listOf("action"),
+            ),
+        ),
+        ToolDeclarationSpec(
             name = "run_shell",
             description = "Execute a shell command via Shizuku or Root.",
             parametersSchema = schema(
@@ -431,6 +609,71 @@ class ToolRegistry(
             "toggle_connectivity" -> tools.toggleConnectivity(
                 target = args.str("target").orEmpty(),
                 enabled = args.bool("enabled") ?: true,
+            )
+            "web_search" -> extendedTools.webSearch(
+                query = args.str("query").orEmpty(),
+            )
+            "read_webpage" -> extendedTools.readWebpage(
+                url = args.str("url").orEmpty(),
+            )
+            "get_weather" -> extendedTools.getWeather(
+                location = args.str("location"),
+            )
+            "get_location" -> extendedTools.getLocation()
+            "manage_notes" -> extendedTools.manageNotes(
+                action = args.str("action") ?: "list",
+                title = args.str("title"),
+                content = args.str("content"),
+                listName = args.str("list_name"),
+                idOrTitle = args.str("id_or_title"),
+            )
+            "manage_reminders" -> extendedTools.manageReminders(
+                action = args.str("action") ?: "list",
+                title = args.str("title"),
+                minutesFromNow = args.int("minutes_from_now"),
+                triggerEpochMs = args.long("trigger_epoch_ms"),
+                idOrTitle = args.str("id_or_title"),
+            )
+            "manage_routines" -> extendedTools.manageRoutines(
+                action = args.str("action") ?: "list",
+                name = args.str("name"),
+                instructions = args.str("instructions"),
+            )
+            "navigate_to" -> extendedTools.navigateTo(
+                destination = args.str("destination").orEmpty(),
+                mode = args.str("mode") ?: "transit",
+            )
+            "play_media" -> extendedTools.playMedia(
+                query = args.str("query").orEmpty(),
+                app = args.str("app") ?: "any",
+            )
+            "send_app_message" -> extendedTools.sendAppMessage(
+                app = args.str("app").orEmpty(),
+                recipient = args.str("recipient").orEmpty(),
+                message = args.str("message").orEmpty(),
+                subject = args.str("subject"),
+            )
+            "open_camera" -> extendedTools.openCamera(
+                mode = args.str("mode") ?: "photo",
+            )
+            "manage_clock" -> extendedTools.manageClock(
+                action = args.str("action") ?: "show_alarms",
+            )
+            "set_ringer_mode" -> extendedTools.setRingerMode(
+                mode = args.str("mode") ?: "vibrate",
+            )
+            "set_battery_saver" -> extendedTools.setBatterySaver(
+                enabled = args.bool("enabled") ?: true,
+            )
+            "clipboard_control" -> extendedTools.clipboardControl(
+                action = args.str("action") ?: "get",
+                text = args.str("text"),
+            )
+            "take_screenshot" -> extendedTools.takeScreenshot(
+                saveToGallery = args.bool("save_to_gallery") ?: true,
+            )
+            "device_power" -> extendedTools.devicePower(
+                action = args.str("action").orEmpty(),
             )
             "run_shell" -> tools.runShell(
                 command = args.str("command").orEmpty(),

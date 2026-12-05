@@ -13,6 +13,7 @@ import dev.phoneagent.app.data.VoiceInputMode
 import dev.phoneagent.app.data.VoiceOutputRoute
 import dev.phoneagent.app.gemini.ChatMessage
 import dev.phoneagent.app.gemini.ChatRole
+import dev.phoneagent.app.gemini.ImageAttachment
 import dev.phoneagent.app.gemini.ToolTraceItem
 import dev.phoneagent.app.privilege.PrivilegeBackend
 import dev.phoneagent.app.privilege.PrivilegeSnapshot
@@ -180,8 +181,8 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { it.copy(keyTestResult = "API key cleared.") }
     }
 
-    fun sendMessage(text: String) {
-        val trimmed = text.trim()
+    fun sendMessage(text: String, imageBytes: ByteArray? = null) {
+        val trimmed = text.trim().ifBlank { if (imageBytes != null) "What is in this image?" else "" }
         if (trimmed.isEmpty() || _uiState.value.isBusy) return
         val apiKey = container.settingsRepository.getApiKey().orEmpty()
         if (apiKey.isBlank()) {
@@ -198,7 +199,9 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
 
-        val userItem = UiChatItem(id = nextMsgId++, role = ChatRole.USER, text = trimmed)
+        val attachment = imageBytes?.let { ImageAttachment(it, "image/jpeg") }
+        val userLabel = if (attachment != null) "[Photo attached]\n$trimmed" else trimmed
+        val userItem = UiChatItem(id = nextMsgId++, role = ChatRole.USER, text = userLabel)
         val historySnapshot = _uiState.value.messages
             .filter { !it.isError }
             .takeLast(20)
@@ -227,6 +230,7 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
                     history = historySnapshot,
                     systemInstruction = systemInstruction,
                     thinkingLevel = activeSettings.textThinkingLevel,
+                    imageAttachment = attachment,
                     toolDispatcher = container.toolRegistry,
                     onToolStart = { toolName ->
                         _uiState.update { it.copy(activeToolName = toolName) }
@@ -317,6 +321,10 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
         container.voiceController.attachMediaProjectionAndShare(resultCode, data)
     }
 
+    fun sendVoiceCameraFrame(jpegBytes: ByteArray) {
+        container.voiceController.sendCameraSnap(jpegBytes)
+    }
+
     fun updateSecurityMode(mode: SecurityMode) {
         viewModelScope.launch {
             container.settingsRepository.update { it.copy(securityMode = mode) }
@@ -389,7 +397,8 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
     ): String = """
         You are PhoneAgent, an integrated on-device Android assistant with Shizuku/root shell capabilities and native Android assistant tools.
         The user may be commuting (on a bus, metro, or walking), so keep answers concise, scannable, and action-oriented.
-        Prefer dedicated native/assistant tools (volume_control, media_control, set_brightness, set_dnd, set_flashlight, set_alarm, set_timer, list_apps, launch_app, search_contacts, query_calendar, add_calendar_event, place_call, send_sms, read_notifications, get_screen_ui, ui_interact, toggle_connectivity, get_device_status) before falling back to run_shell.
+        Prefer dedicated native/assistant tools (volume_control, set_ringer_mode, media_control, play_media, set_brightness, set_dnd, set_flashlight, set_battery_saver, set_alarm, set_timer, manage_clock, list_apps, launch_app, open_url, navigate_to, search_contacts, query_calendar, add_calendar_event, manage_notes, manage_reminders, manage_routines, place_call, send_sms, send_app_message, read_notifications, web_search, read_webpage, get_weather, get_location, clipboard_control, open_camera, take_screenshot, see_screen, get_screen_ui, ui_interact, toggle_connectivity, get_device_status, device_power) before falling back to run_shell.
+        When a user invokes a routine (e.g. "Good morning", "Commute Mode", "Quiet Transit"), call manage_routines(action="run", name=...) and immediately carry out the returned steps.
         When using run_shell:
         - Prefer read-only whitelisted commands for inspection (dumpsys, getprop, pm list, settings get, ip addr, df, free, ps, logcat -d).
         - Current security mode: ${settings.securityMode.name}.

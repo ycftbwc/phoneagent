@@ -33,6 +33,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headset
 import androidx.compose.material.icons.rounded.Mic
@@ -71,6 +72,7 @@ import androidx.core.content.ContextCompat
 import dev.phoneagent.app.data.AgentSettings
 import dev.phoneagent.app.data.VoiceInputMode
 import dev.phoneagent.app.data.VoiceOutputRoute
+import dev.phoneagent.app.tools.ScreenBitmapUtils
 import dev.phoneagent.app.ui.theme.AmberWarn
 import dev.phoneagent.app.ui.theme.CyanAccent
 import dev.phoneagent.app.ui.theme.EmeraldSafe
@@ -106,11 +108,26 @@ fun VoiceScreen(
     onStartScreenShareDirect: () -> Unit,
     onStopScreenShare: () -> Unit,
     onAttachMediaProjectionAndShare: (Int, Intent) -> Unit,
+    onSendVoiceCameraFrame: (ByteArray) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     var quickText by rememberSaveable { mutableStateOf("") }
     var permissionDeniedNote by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val cameraSnapLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicturePreview()
+    ) { bitmap ->
+        if (bitmap != null) {
+            val jpeg = ScreenBitmapUtils.bitmapToScaledJpeg(
+                bitmap = bitmap,
+                maxDim = 960,
+                quality = 75,
+                recycleInput = false,
+            )
+            onSendVoiceCameraFrame(jpeg)
+        }
+    }
 
     val mediaProjectionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -341,6 +358,37 @@ fun VoiceScreen(
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (sharing) CyanAccent else if (isLive) TextPrimary else TextSecondary,
+                            )
+                        }
+                    }
+
+                    // Camera Snap for Live Vision
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MidnightCard,
+                        border = BorderStroke(1.dp, MidnightBorder),
+                        modifier = Modifier
+                            .heightIn(min = 54.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(enabled = isLive) {
+                                cameraSnapLauncher.launch(null)
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CameraAlt,
+                                contentDescription = null,
+                                tint = if (isLive) CyanAccent else TextSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Snap Camera",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (isLive) TextPrimary else TextSecondary,
                             )
                         }
                     }

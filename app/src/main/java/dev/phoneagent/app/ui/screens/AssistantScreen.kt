@@ -1,5 +1,7 @@
 package dev.phoneagent.app.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -32,7 +34,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -67,6 +71,7 @@ import dev.phoneagent.app.gemini.ChatRole
 import dev.phoneagent.app.gemini.ToolTraceItem
 import dev.phoneagent.app.privilege.PrivilegeBackend
 import dev.phoneagent.app.privilege.PrivilegeSnapshot
+import dev.phoneagent.app.tools.ScreenBitmapUtils
 import dev.phoneagent.app.ui.AssistantUiState
 import dev.phoneagent.app.ui.UiChatItem
 import dev.phoneagent.app.ui.theme.AmberWarn
@@ -86,11 +91,14 @@ private data class QuickActionChip(
 )
 
 private val COMMUTER_QUICK_ACTIONS = listOf(
+    QuickActionChip("Morning Briefing", "Run my Morning Briefing routine."),
+    QuickActionChip("Weather", "What is the weather right now?"),
+    QuickActionChip("Commute Mode", "Run my Commute Mode routine."),
     QuickActionChip("Battery & Net", "Check my battery level, charging state, Wi-Fi, and mobile network status."),
     QuickActionChip("Mute Media", "Mute media volume right now."),
     QuickActionChip("DND Priority", "Set Do Not Disturb to priority only."),
     QuickActionChip("Read Notifications", "Read my recent notifications and summarize anything important."),
-    QuickActionChip("What's on screen?", "Inspect what is currently on my screen and summarize it."),
+    QuickActionChip("What's on screen?", "Read what is currently on my screen and summarize it."),
     QuickActionChip("15m Timer", "Set a 15 minute timer."),
     QuickActionChip("Flashlight", "Toggle the flashlight."),
 )
@@ -100,14 +108,28 @@ fun AssistantScreen(
     uiState: AssistantUiState,
     settings: AgentSettings,
     privilegeStatus: PrivilegeSnapshot,
-    onSendMessage: (String) -> Unit,
+    onSendMessage: (String, ByteArray?) -> Unit,
     onClearChat: () -> Unit,
     onNavigateToVoice: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
+    var pendingPhotoBytes by remember { mutableStateOf<ByteArray?>(null) }
     val listState = rememberLazyListState()
     val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicturePreview()
+    ) { bitmap ->
+        if (bitmap != null) {
+            pendingPhotoBytes = ScreenBitmapUtils.bitmapToScaledJpeg(
+                bitmap = bitmap,
+                maxDim = 1024,
+                quality = 78,
+                recycleInput = false,
+            )
+        }
+    }
 
     LaunchedEffect(uiState.messages.size, uiState.isBusy) {
         if (uiState.messages.isNotEmpty()) {
@@ -274,7 +296,7 @@ fun AssistantScreen(
                             .heightIn(min = 56.dp)
                             .clip(RoundedCornerShape(18.dp))
                             .clickable(enabled = !uiState.isBusy) {
-                                onSendMessage(action.prompt)
+                                onSendMessage(action.prompt, null)
                             },
                     ) {
                         Row(
@@ -306,74 +328,133 @@ fun AssistantScreen(
             border = BorderStroke(1.dp, MidnightBorder),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MidnightCard,
-                    border = BorderStroke(1.dp, CyanAccent.copy(alpha = 0.45f)),
-                    modifier = Modifier
-                        .size(58.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .clickable { onNavigateToVoice() },
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Mic,
-                            contentDescription = "Open Voice Live",
-                            tint = CyanAccent,
-                            modifier = Modifier.size(28.dp),
-                        )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                pendingPhotoBytes?.let { bytes ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Surface(
+                            color = EmeraldSafe.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, EmeraldSafe.copy(alpha = 0.5f)),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "Photo attached (${bytes.size / 1024} KB)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = EmeraldSafe,
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Remove photo",
+                                    tint = EmeraldSafe,
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clickable { pendingPhotoBytes = null },
+                                )
+                            }
+                        }
                     }
                 }
 
-                OutlinedTextField(
-                    value = inputText,
-                    onValueChange = { inputText = it },
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 58.dp, max = 180.dp),
-                    placeholder = {
-                        Text("Ask PhoneAgent...", color = TextSecondary)
-                    },
-                    minLines = 1,
-                    maxLines = 6,
-                    shape = RoundedCornerShape(18.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = CyanAccent,
-                        unfocusedBorderColor = MidnightBorder,
-                        focusedTextColor = TextPrimary,
-                        unfocusedTextColor = TextPrimary,
-                        focusedContainerColor = MidnightBg,
-                        unfocusedContainerColor = MidnightBg,
-                    ),
-                )
-
-                val canSend = inputText.isNotBlank() && !uiState.isBusy
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = if (canSend) CyanAccent else MidnightCard,
-                    modifier = Modifier
-                        .size(58.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .clickable(enabled = canSend) {
-                            val toSend = inputText
-                            inputText = ""
-                            onSendMessage(toSend)
-                        },
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Send,
-                            contentDescription = "Send",
-                            tint = if (canSend) Color(0xFF041421) else TextSecondary,
-                            modifier = Modifier.size(26.dp),
-                        )
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MidnightCard,
+                        border = BorderStroke(1.dp, CyanAccent.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable { onNavigateToVoice() },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Mic,
+                                contentDescription = "Open Voice Live",
+                                tint = CyanAccent,
+                                modifier = Modifier.size(26.dp),
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MidnightCard,
+                        border = BorderStroke(1.dp, MidnightBorder),
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable { cameraLauncher.launch(null) },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.CameraAlt,
+                                contentDescription = "Attach Camera Photo",
+                                tint = TextPrimary,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = inputText,
+                        onValueChange = { inputText = it },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 56.dp, max = 180.dp),
+                        placeholder = {
+                            Text("Ask PhoneAgent...", color = TextSecondary)
+                        },
+                        minLines = 1,
+                        maxLines = 6,
+                        shape = RoundedCornerShape(18.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = CyanAccent,
+                            unfocusedBorderColor = MidnightBorder,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                            focusedContainerColor = MidnightBg,
+                            unfocusedContainerColor = MidnightBg,
+                        ),
+                    )
+
+                    val canSend = (inputText.isNotBlank() || pendingPhotoBytes != null) && !uiState.isBusy
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = if (canSend) CyanAccent else MidnightCard,
+                        modifier = Modifier
+                            .size(58.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable(enabled = canSend) {
+                                val toSend = inputText
+                                val photo = pendingPhotoBytes
+                                inputText = ""
+                                pendingPhotoBytes = null
+                                onSendMessage(toSend, photo)
+                            },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Send,
+                                contentDescription = "Send",
+                                tint = if (canSend) Color(0xFF041421) else TextSecondary,
+                                modifier = Modifier.size(26.dp),
+                            )
+                        }
                     }
                 }
             }
