@@ -146,10 +146,10 @@ private fun OverlayAssistantSheet(
     var busy by remember { mutableStateOf(false) }
     var capturedScreenJpeg by remember { mutableStateOf<ByteArray?>(null) }
 
-    val pendingConfirmations by container.confirmationGate.pending.collectAsStateWithLifecycle()
+    val pendingConfirmations by container.confirmationGate.pendingRequests.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
-        if (!isDeviceLocked && container.screenCaptureManager.hasZeroPromptBackend()) {
+        if (!isDeviceLocked && container.screenCaptureManager.hasZeroPromptCapture()) {
             val cap = container.screenCaptureManager.captureOnce(maxDim = 1024, quality = 72)
             if (cap.ok) capturedScreenJpeg = cap.jpegBytes
         }

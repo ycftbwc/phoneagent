@@ -483,6 +483,7 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             val res = container.toolRegistry.executeTool(
                 ToolCallInput(
+                    id = "act_${System.currentTimeMillis()}",
                     name = "launch_app_activity",
                     args = buildJsonObject {
                         put("package_or_app", entry.packageName)
