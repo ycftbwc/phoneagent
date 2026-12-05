@@ -366,9 +366,9 @@ class GeminiLiveVoiceClient(
             val id = fc["id"]?.jsonPrimitive?.contentOrNull
             val args = fc["args"]?.jsonObject ?: buildJsonObject {}
 
-            val result = runCatching {
+            val result = try {
                 toolDispatcher.executeTool(ToolCallInput(id = id, name = name, args = args))
-            }.getOrElse { err ->
+            } catch (err: Throwable) {
                 val safeMsg = redactApiKey(err.message ?: "Tool execution failed", apiKey)
                 _events.tryEmit(LiveVoiceEvent.ToolActivity(name = name, summary = safeMsg, ok = false))
                 responses.add(
