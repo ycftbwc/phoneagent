@@ -855,7 +855,7 @@ object CommandRiskClassifier {
 
     private fun detectCriticalPattern(raw: String): String? {
         val lower = raw.lowercase()
-        if (Regex("""\brm\s+(-[a-z]*r[a-z]*\s+|.*--recursive\s+).*(^|\s)(/\*?|/system/?|/data/?|/vendor/?|/boot/?|/etc/?)(\s|$|\)|`|;|"|')""").containsMatchIn(lower)) {
+        if (Regex("""\brm\s+(?:[^\n;|&)`"']*\s)?(?:-[a-z]*r[a-z]*|--recursive)\b(?:\s+[^\s;|&)`"']+)*\s+(/\*?|/system/?|/data/?|/vendor/?|/boot/?|/etc/?)(?=\s|$|\)|`|;|"|')""").containsMatchIn(lower)) {
             return "Recursive deletion of critical system/root path"
         }
         if (Regex("""\bdd\b.*\bof=/dev/""").containsMatchIn(lower)) {

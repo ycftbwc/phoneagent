@@ -6,10 +6,14 @@ import dev.phoneagent.app.tools.ToolDeclarationSpec
 import dev.phoneagent.app.tools.ToolExecutionResult
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -249,68 +253,70 @@ class GeminiTextAgentTest {
     }
 
     @Test
-    fun liveVoiceClient_webSocketHandshakeAndToolCall() = runTest {
-        val setupReceived = CompletableFuture<JsonObject>()
-        val toolResponseReceived = CompletableFuture<JsonObject>()
+    fun liveVoiceClient_webSocketHandshakeAndToolCall() = runBlocking(Dispatchers.Default) {
+        withTimeout(10_000) {
+            val setupReceived = CompletableFuture<JsonObject>()
+            val toolResponseReceived = CompletableFuture<JsonObject>()
 
-        server.enqueue(
-            MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
-                private var msgCount = 0
+            server.enqueue(
+                MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                    private var msgCount = 0
 
-                override fun onMessage(webSocket: WebSocket, text: String) {
-                    val parsed = json.parseToJsonElement(text).jsonObject
-                    if (msgCount == 0) {
-                        setupReceived.complete(parsed)
-                        webSocket.send("""{"setupComplete":{}}""")
-                        webSocket.send("""{"toolCall":{"functionCalls":[{"id":"tc_1","name":"get_battery","args":{}}]}}""")
-                    } else if (parsed.containsKey("toolResponse")) {
-                        toolResponseReceived.complete(parsed)
-                        webSocket.close(1000, "done")
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        val parsed = json.parseToJsonElement(text).jsonObject
+                        if (msgCount == 0) {
+                            setupReceived.complete(parsed)
+                            webSocket.send("""{"setupComplete":{}}""")
+                            webSocket.send("""{"toolCall":{"functionCalls":[{"id":"tc_1","name":"get_battery","args":{}}]}}""")
+                        } else if (parsed.containsKey("toolResponse")) {
+                            toolResponseReceived.complete(parsed)
+                            webSocket.close(1000, "done")
+                        }
+                        msgCount++
                     }
-                    msgCount++
+                })
+            )
+
+            val fakeDispatcher = object : AgentToolDispatcher {
+                override fun toolDeclarations(): List<ToolDeclarationSpec> = emptyList()
+                override suspend fun executeTool(call: ToolCallInput): ToolExecutionResult {
+                    return ToolExecutionResult(
+                        ok = true,
+                        output = buildJsonObject { put("level", 95) },
+                        displaySummary = "Battery 95%",
+                    )
                 }
-            })
-        )
-
-        val fakeDispatcher = object : AgentToolDispatcher {
-            override fun toolDeclarations(): List<ToolDeclarationSpec> = emptyList()
-            override suspend fun executeTool(call: ToolCallInput): ToolExecutionResult {
-                return ToolExecutionResult(
-                    ok = true,
-                    output = buildJsonObject { put("level", 95) },
-                    displaySummary = "Battery 95%",
-                )
             }
+
+            val liveClient = GeminiLiveVoiceClient(client, wsBaseUrl = server.url("/").toString().trimEnd('/'))
+            val collected = mutableListOf<LiveVoiceEvent>()
+            val collectJob = launch(start = CoroutineStart.UNDISPATCHED) {
+                liveClient.events.take(3).toList(collected)
+            }
+
+            liveClient.connect(
+                apiKey = "ws-test-key",
+                model = "gemini-3.8-live",
+                voiceName = "Kore",
+                systemInstruction = "Be concise.",
+                toolDispatcher = fakeDispatcher,
+                scope = this,
+            )
+
+            val setupFrame = setupReceived.get(5, TimeUnit.SECONDS)
+            assertNotNull(setupFrame["setup"])
+
+            val toolRespFrame = toolResponseReceived.get(5, TimeUnit.SECONDS)
+            val fnResps = toolRespFrame["toolResponse"]!!.jsonObject["functionResponses"]!!.jsonArray
+            assertEquals(1, fnResps.size)
+            assertEquals("get_battery", fnResps[0].jsonObject["name"]!!.jsonPrimitive.content)
+            assertEquals("tc_1", fnResps[0].jsonObject["id"]!!.jsonPrimitive.content)
+
+            collectJob.join()
+            assertTrue(collected.any { it is LiveVoiceEvent.Connected })
+            assertTrue(collected.any { it is LiveVoiceEvent.SetupComplete })
+            assertTrue(collected.any { it is LiveVoiceEvent.ToolActivity && it.name == "get_battery" && it.ok })
+            liveClient.disconnect()
         }
-
-        val liveClient = GeminiLiveVoiceClient(client, wsBaseUrl = server.url("/").toString().trimEnd('/'))
-        val collected = mutableListOf<LiveVoiceEvent>()
-        val collectJob = launch {
-            liveClient.events.take(3).toList(collected)
-        }
-
-        liveClient.connect(
-            apiKey = "ws-test-key",
-            model = "gemini-3.8-live",
-            voiceName = "Kore",
-            systemInstruction = "Be concise.",
-            toolDispatcher = fakeDispatcher,
-            scope = this,
-        )
-
-        val setupFrame = setupReceived.get(5, TimeUnit.SECONDS)
-        assertNotNull(setupFrame["setup"])
-
-        val toolRespFrame = toolResponseReceived.get(5, TimeUnit.SECONDS)
-        val fnResps = toolRespFrame["toolResponse"]!!.jsonObject["functionResponses"]!!.jsonArray
-        assertEquals(1, fnResps.size)
-        assertEquals("get_battery", fnResps[0].jsonObject["name"]!!.jsonPrimitive.content)
-        assertEquals("tc_1", fnResps[0].jsonObject["id"]!!.jsonPrimitive.content)
-
-        collectJob.join()
-        assertTrue(collected.any { it is LiveVoiceEvent.Connected })
-        assertTrue(collected.any { it is LiveVoiceEvent.SetupComplete })
-        assertTrue(collected.any { it is LiveVoiceEvent.ToolActivity && it.name == "get_battery" && it.ok })
-        liveClient.disconnect()
     }
 }
