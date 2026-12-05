@@ -14,6 +14,7 @@ import android.content.pm.PackageManager
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
+import androidx.core.graphics.drawable.toBitmap
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
@@ -916,10 +917,8 @@ class AndroidSystemExtraTools(
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         val appIcon = runCatching {
-            val res = context.packageManager.getResourcesForApplication(entry.packageName)
-            val appInfo = context.packageManager.getApplicationInfo(entry.packageName, 0)
-            if (appInfo.icon != 0) IconCompat.createWithResource(res, entry.packageName, appInfo.icon)
-            else null
+            val drawable = context.packageManager.getApplicationIcon(entry.packageName)
+            IconCompat.createWithBitmap(drawable.toBitmap(width = 128, height = 128))
         }.getOrNull() ?: IconCompat.createWithResource(context, android.R.drawable.ic_menu_send)
 
         val shortcut = ShortcutInfoCompat.Builder(context, "act_${entry.packageName}_${entry.className.hashCode()}")
