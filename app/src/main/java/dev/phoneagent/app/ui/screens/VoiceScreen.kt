@@ -34,6 +34,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headset
 import androidx.compose.material.icons.rounded.Mic
@@ -42,6 +44,10 @@ import androidx.compose.material.icons.rounded.NoiseControlOff
 import androidx.compose.material.icons.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.StopScreenShare
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VideocamOff
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -53,8 +59,11 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -69,6 +78,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.phoneagent.app.data.AgentSettings
 import dev.phoneagent.app.data.VoiceInputMode
 import dev.phoneagent.app.data.VoiceOutputRoute
@@ -83,12 +93,15 @@ import dev.phoneagent.app.ui.theme.MidnightSurface
 import dev.phoneagent.app.ui.theme.RoseRisk
 import dev.phoneagent.app.ui.theme.TextPrimary
 import dev.phoneagent.app.ui.theme.TextSecondary
+import dev.phoneagent.app.voice.VoiceCameraStreamer
 import dev.phoneagent.app.voice.VoiceConnectionState
 import dev.phoneagent.app.voice.VoiceUiState
 
 private val VOICE_QUICK_TEXTS = listOf(
     "Battery & net status?",
     "Read my notifications",
+    "Speak faster",
+    "Speak slower",
     "Mute media",
     "What's on my calendar today?",
 )
@@ -109,11 +122,56 @@ fun VoiceScreen(
     onStopScreenShare: () -> Unit,
     onAttachMediaProjectionAndShare: (Int, Intent) -> Unit,
     onSendVoiceCameraFrame: (ByteArray) -> Unit,
+    onSendVoiceCameraStreamFrame: (ByteArray) -> Unit,
+    onSetCameraStreaming: (Boolean, Boolean) -> Unit,
+    onToggleGuidedVision: () -> Unit,
+    onInterruptLiveOutput: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var quickText by rememberSaveable { mutableStateOf("") }
     var permissionDeniedNote by rememberSaveable { mutableStateOf<String?>(null) }
+    var torchEnabled by rememberSaveable { mutableStateOf(false) }
+
+    val cameraStreamer = remember(context) { VoiceCameraStreamer(context.applicationContext) }
+    DisposableEffect(cameraStreamer) {
+        onDispose {
+            cameraStreamer.shutdown()
+        }
+    }
+
+    val isLive = voiceState.connectionState == VoiceConnectionState.LIVE
+    val isConnecting = voiceState.connectionState == VoiceConnectionState.CONNECTING
+
+    LaunchedEffect(isLive, voiceState.cameraStreaming, voiceState.useFrontCamera, torchEnabled) {
+        if (isLive && voiceState.cameraStreaming) {
+            cameraStreamer.start(
+                lifecycleOwner = lifecycleOwner,
+                useFrontCamera = voiceState.useFrontCamera,
+                torchEnabled = torchEnabled,
+                onFrameJpeg = { bytes -> onSendVoiceCameraStreamFrame(bytes) },
+                onError = { err ->
+                    permissionDeniedNote = err
+                    onSetCameraStreaming(false, voiceState.useFrontCamera)
+                },
+            )
+        } else {
+            torchEnabled = false
+            cameraStreamer.stop()
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            permissionDeniedNote = null
+            onSetCameraStreaming(true, voiceState.useFrontCamera)
+        } else {
+            permissionDeniedNote = "Camera permission is required for Live Camera streaming."
+        }
+    }
 
     val cameraSnapLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicturePreview()
@@ -176,9 +234,6 @@ fun VoiceScreen(
             permissionLauncher.launch(needed.toTypedArray())
         }
     }
-
-    val isLive = voiceState.connectionState == VoiceConnectionState.LIVE
-    val isConnecting = voiceState.connectionState == VoiceConnectionState.CONNECTING
 
     Column(
         modifier = modifier
@@ -362,6 +417,116 @@ fun VoiceScreen(
                         }
                     }
 
+                    // Continuous Live Camera Streaming toggle (CameraX)
+                    val camOn = voiceState.cameraStreaming
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (camOn) EmeraldSafe.copy(alpha = 0.16f) else MidnightCard,
+                        border = BorderStroke(1.dp, if (camOn) EmeraldSafe else MidnightBorder),
+                        modifier = Modifier
+                            .heightIn(min = 54.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(enabled = isLive) {
+                                if (camOn) {
+                                    onSetCameraStreaming(false, voiceState.useFrontCamera)
+                                } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                                    PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    onSetCameraStreaming(true, voiceState.useFrontCamera)
+                                } else {
+                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                }
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (camOn) Icons.Rounded.VideocamOff else Icons.Rounded.Videocam,
+                                contentDescription = null,
+                                tint = if (camOn) EmeraldSafe else if (isLive) CyanAccent else TextSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = if (camOn) "Live Cam: ON" else "Live Camera",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (camOn) EmeraldSafe else if (isLive) TextPrimary else TextSecondary,
+                            )
+                        }
+                    }
+
+                    if (camOn) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MidnightCard,
+                            border = BorderStroke(1.dp, CyanAccent.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .heightIn(min = 54.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onSetCameraStreaming(true, !voiceState.useFrontCamera) },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Rounded.Cameraswitch, contentDescription = null, tint = CyanAccent, modifier = Modifier.size(18.dp))
+                                Text(if (voiceState.useFrontCamera) "Front" else "Rear", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                            }
+                        }
+
+                        if (!voiceState.useFrontCamera) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (torchEnabled) AmberWarn.copy(alpha = 0.2f) else MidnightCard,
+                                border = BorderStroke(1.dp, if (torchEnabled) AmberWarn else MidnightBorder),
+                                modifier = Modifier
+                                    .heightIn(min = 54.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        val next = !torchEnabled
+                                        torchEnabled = next
+                                        cameraStreamer.setTorch(next)
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(Icons.Rounded.FlashlightOn, contentDescription = null, tint = if (torchEnabled) AmberWarn else TextSecondary, modifier = Modifier.size(18.dp))
+                                    Text("Torch", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                                }
+                            }
+                        }
+                    }
+
+                    // Guided Vision Accessibility Toggle
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (voiceState.guidedVisionActive) CyanAccent.copy(alpha = 0.16f) else MidnightCard,
+                        border = BorderStroke(1.dp, if (voiceState.guidedVisionActive) CyanAccent else MidnightBorder),
+                        modifier = Modifier
+                            .heightIn(min = 54.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(enabled = isLive) { onToggleGuidedVision() },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(Icons.Rounded.Visibility, contentDescription = null, tint = if (voiceState.guidedVisionActive) CyanAccent else TextSecondary, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = if (voiceState.guidedVisionActive) "Guided Vision: ON" else "Guided Vision",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (voiceState.guidedVisionActive) CyanAccent else TextSecondary,
+                            )
+                        }
+                    }
+
                     // Camera Snap for Live Vision
                     Surface(
                         shape = RoundedCornerShape(14.dp),
@@ -495,7 +660,8 @@ fun VoiceScreen(
                         Text(
                             text = when {
                                 isConnecting -> "Connecting"
-                                voiceState.assistantThinking && !voiceState.assistantSpeaking -> "Thinking..."
+                                voiceState.assistantSpeaking -> "Tap to Interrupt"
+                                voiceState.assistantThinking -> "Thinking..."
                                 isLive -> "Tap to Stop"
                                 else -> "Tap to Start"
                             },
@@ -503,6 +669,16 @@ fun VoiceScreen(
                             color = TextPrimary,
                         )
                     }
+                }
+            }
+
+            if (isLive && voiceState.assistantSpeaking) {
+                OutlinedButton(
+                    onClick = onInterruptLiveOutput,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, AmberWarn.copy(alpha = 0.6f)),
+                ) {
+                    Text("Tap to Interrupt Response", color = AmberWarn, style = MaterialTheme.typography.labelMedium)
                 }
             }
 

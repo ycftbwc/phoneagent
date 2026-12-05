@@ -9,6 +9,7 @@ import androidx.core.app.NotificationCompat
 import dev.phoneagent.app.data.AgentSettings
 import dev.phoneagent.app.data.AssistantMemoryStore
 import dev.phoneagent.app.data.AuditLogStore
+import dev.phoneagent.app.data.ChatHistoryStore
 import dev.phoneagent.app.data.SettingsRepository
 import dev.phoneagent.app.gemini.GeminiApiKeyValidator
 import dev.phoneagent.app.gemini.GeminiLiveVoiceClient
@@ -23,6 +24,7 @@ import dev.phoneagent.app.tools.PermissionBroker
 import dev.phoneagent.app.tools.ScreenCaptureManager
 import dev.phoneagent.app.tools.ToolRegistry
 import dev.phoneagent.app.tools.WebToolsHelper
+import dev.phoneagent.app.voice.SpeechReadAloudManager
 import dev.phoneagent.app.voice.VoiceAudioEngine
 import dev.phoneagent.app.voice.VoiceSessionController
 import kotlinx.coroutines.CoroutineScope
@@ -54,6 +56,8 @@ class PhoneAgentContainer(context: Context) {
 
     val auditLogStore = AuditLogStore(appContext)
     val memoryStore = AssistantMemoryStore(appContext)
+    val chatHistoryStore = ChatHistoryStore(appContext)
+    val readAloudManager = SpeechReadAloudManager(appContext)
     val confirmationGate = ConfirmationGate(
         onPromptEnqueued = { request ->
             val inFg = (appContext as? PhoneAgentApplication)?.isAppInForeground ?: true
@@ -110,14 +114,10 @@ class PhoneAgentContainer(context: Context) {
     val keyValidator = GeminiApiKeyValidator(httpClient)
     val textAgent = GeminiTextAgent(httpClient)
     val liveVoiceClient = GeminiLiveVoiceClient(httpClient)
-    val webToolsHelper = WebToolsHelper(
-        client = httpClient,
-        apiKeyProvider = { settingsRepository.getApiKey() },
-        modelProvider = { currentSettings.value.textModel },
-    )
+    val webToolsHelper = WebToolsHelper(client = httpClient)
 
     val toolRegistry = ToolRegistry(
-        context = appContext,
+        appContext = appContext,
         commandExecutor = commandExecutor,
         confirmationGate = confirmationGate,
         permissionBroker = permissionBroker,
@@ -126,6 +126,10 @@ class PhoneAgentContainer(context: Context) {
         settingsProvider = { currentSettings.value },
         screenCaptureManager = screenCaptureManager,
         memoryStore = memoryStore,
+        chatHistoryStore = chatHistoryStore,
+        httpClient = httpClient,
+        settingsRepository = settingsRepository,
+        readAloudManager = readAloudManager,
         webToolsHelper = webToolsHelper,
         liveScreenFrameSink = { jpegBytes ->
             if (liveVoiceClient.isSetupComplete.value) {
@@ -163,5 +167,7 @@ class PhoneAgentContainer(context: Context) {
         screenCaptureManager = screenCaptureManager,
         settingsProvider = { currentSettings.value },
         apiKeyProvider = { settingsRepository.getApiKey() },
+        memoryStore = memoryStore,
+        chatHistoryStore = chatHistoryStore,
     )
 }

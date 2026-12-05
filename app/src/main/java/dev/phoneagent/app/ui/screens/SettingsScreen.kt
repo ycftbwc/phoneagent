@@ -25,7 +25,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockReset
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.RecordVoiceOver
@@ -89,7 +91,15 @@ private val TEXT_MODEL_PRESETS = listOf("gemini-flash-lite-latest", "gemini-3.8-
 private val TEXT_THINKING_PRESETS = listOf("minimal", "low", "medium", "high")
 private val LIVE_MODEL_PRESETS = listOf("gemini-3.8-live", "gemini-3.8-live-extended-thinking", "gemini-4-live")
 private val LIVE_THINKING_PRESETS = listOf("LOW", "MEDIUM", "HIGH")
-private val VOICE_NAME_PRESETS = listOf("Kore", "Puck", "Charon", "Aoede", "Fenrir")
+private val VOICE_NAME_PRESETS = listOf(
+    "Kore", "Puck", "Charon", "Aoede", "Fenrir",
+    "Leda", "Orus", "Zephyr", "Sulafat", "Achird",
+    "Iapetus", "Gacrux", "Despina", "Vindemiatrix", "Callirrhoe", "Algenib",
+)
+private val SPEAK_SPEED_PRESETS = listOf("slow", "normal", "fast")
+private val TRANSLATE_LANGUAGE_PRESETS = listOf(
+    "off", "Turkish", "Spanish", "French", "German", "Japanese", "Korean", "Arabic", "Chinese",
+)
 
 @Composable
 fun SettingsScreen(
@@ -109,7 +119,10 @@ fun SettingsScreen(
     onGrantAllPermissions: () -> Unit,
     onUpdateSecurityMode: (SecurityMode) -> Unit,
     onClearSessionApprovals: () -> Unit,
-    onUpdateVoiceOptions: (VoiceInputMode, VoiceOutputRoute, Boolean) -> Unit,
+    onUpdateVoiceOptions: (VoiceInputMode, VoiceOutputRoute, Boolean, Boolean, String, String, Boolean) -> Unit,
+    onUpdateLockScreenAndMemory: (Boolean, Boolean, Boolean) -> Unit,
+    hasHomeAssistantToken: Boolean,
+    onSaveSmartHomeAndMcp: (String, String, String, String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -330,6 +343,16 @@ fun SettingsScreen(
                 },
             )
 
+            OutlinedTextField(
+                value = voiceNameInput,
+                onValueChange = { voiceNameInput = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Voice Name (e.g. Kore, Puck, Zephyr, Sulafat)") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = fieldColors(),
+            )
+
             Button(
                 onClick = { onUpdateModels(textModelInput, liveModelInput, voiceNameInput) },
                 modifier = Modifier
@@ -521,6 +544,24 @@ fun SettingsScreen(
                     fontWeight = FontWeight.Bold,
                 )
             }
+
+            OutlinedButton(
+                onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, CyanAccent.copy(alpha = 0.5f)),
+            ) {
+                Text("Set as Default Digital Assistant", color = CyanAccent, fontWeight = FontWeight.SemiBold)
+            }
         }
 
         // 4. Security Mode
@@ -569,6 +610,10 @@ fun SettingsScreen(
                             inputMode,
                             settings.voiceOutputRoute,
                             settings.busNoiseGuard,
+                            settings.interruptLiveResponses,
+                            settings.speakSpeedLabel,
+                            settings.translateLanguage,
+                            settings.guidedVisionEnabled,
                         )
                     },
                 )
@@ -588,65 +633,268 @@ fun SettingsScreen(
                             settings.voiceInputMode,
                             route,
                             settings.busNoiseGuard,
+                            settings.interruptLiveResponses,
+                            settings.speakSpeedLabel,
+                            settings.translateLanguage,
+                            settings.guidedVisionEnabled,
                         )
                     },
                 )
             }
 
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MidnightCard,
-                border = BorderStroke(1.dp, MidnightBorder),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 56.dp)
-                    .clickable {
-                        onUpdateVoiceOptions(
-                            settings.voiceInputMode,
-                            settings.voiceOutputRoute,
-                            !settings.busNoiseGuard,
-                        )
-                    },
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Bus / Metro Noise Guard",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = TextPrimary,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = "Aggressive noise suppression & barge-in protection",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextSecondary,
-                        )
-                    }
-                    Switch(
-                        checked = settings.busNoiseGuard,
-                        onCheckedChange = { checked ->
-                            onUpdateVoiceOptions(
-                                settings.voiceInputMode,
-                                settings.voiceOutputRoute,
-                                checked,
-                            )
-                        },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color(0xFF032117),
-                            checkedTrackColor = EmeraldSafe,
-                        ),
+            SettingsSwitchRow(
+                title = "Bus / Metro Noise Guard",
+                subtitle = "Aggressive noise suppression & barge-in protection",
+                checked = settings.busNoiseGuard,
+                onCheckedChange = { checked ->
+                    onUpdateVoiceOptions(
+                        settings.voiceInputMode,
+                        settings.voiceOutputRoute,
+                        checked,
+                        settings.interruptLiveResponses,
+                        settings.speakSpeedLabel,
+                        settings.translateLanguage,
+                        settings.guidedVisionEnabled,
                     )
-                }
+                },
+            )
+
+            SettingsSwitchRow(
+                title = "Interrupt Live Responses",
+                subtitle = "Allow speaking over Gemini Live to barge in immediately",
+                checked = settings.interruptLiveResponses,
+                onCheckedChange = { checked ->
+                    onUpdateVoiceOptions(
+                        settings.voiceInputMode,
+                        settings.voiceOutputRoute,
+                        settings.busNoiseGuard,
+                        checked,
+                        settings.speakSpeedLabel,
+                        settings.translateLanguage,
+                        settings.guidedVisionEnabled,
+                    )
+                },
+            )
+
+            SettingsSwitchRow(
+                title = "Guided Vision by Default",
+                subtitle = "Spoken cues for small labels, objects, and framing in Live camera/screen",
+                checked = settings.guidedVisionEnabled,
+                onCheckedChange = { checked ->
+                    onUpdateVoiceOptions(
+                        settings.voiceInputMode,
+                        settings.voiceOutputRoute,
+                        settings.busNoiseGuard,
+                        settings.interruptLiveResponses,
+                        settings.speakSpeedLabel,
+                        settings.translateLanguage,
+                        checked,
+                    )
+                },
+            )
+
+            Text(
+                text = "Speaking Speed",
+                style = MaterialTheme.typography.labelMedium,
+                color = TextSecondary,
+            )
+            PresetChipRow(
+                presets = SPEAK_SPEED_PRESETS,
+                selected = settings.speakSpeedLabel,
+                onSelect = { speed ->
+                    onUpdateVoiceOptions(
+                        settings.voiceInputMode,
+                        settings.voiceOutputRoute,
+                        settings.busNoiseGuard,
+                        settings.interruptLiveResponses,
+                        speed,
+                        settings.translateLanguage,
+                        settings.guidedVisionEnabled,
+                    )
+                },
+            )
+
+            Text(
+                text = "Live Translate / Interpreter Target",
+                style = MaterialTheme.typography.labelMedium,
+                color = TextSecondary,
+            )
+            PresetChipRow(
+                presets = TRANSLATE_LANGUAGE_PRESETS,
+                selected = settings.translateLanguage,
+                onSelect = { lang ->
+                    onUpdateVoiceOptions(
+                        settings.voiceInputMode,
+                        settings.voiceOutputRoute,
+                        settings.busNoiseGuard,
+                        settings.interruptLiveResponses,
+                        settings.speakSpeedLabel,
+                        lang,
+                        settings.guidedVisionEnabled,
+                    )
+                },
+            )
+        }
+
+        // 6. Lock Screen & Personal Memory
+        SettingsCard(title = "Lock Screen & Memory", icon = Icons.Rounded.Lock) {
+            SettingsSwitchRow(
+                title = "Show Overlay on Lock Screen",
+                subtitle = "Allow Assist / Tile sheet over the lock screen for quick questions",
+                checked = settings.allowLockScreenOverlay,
+                onCheckedChange = { checked ->
+                    onUpdateLockScreenAndMemory(
+                        checked,
+                        settings.allowLockScreenSensitive,
+                        settings.useSavedMemory,
+                    )
+                },
+            )
+            SettingsSwitchRow(
+                title = "Allow Sensitive Actions on Lock Screen",
+                subtitle = "If off, calls, SMS, and state changes stay locked until phone unlock",
+                checked = settings.allowLockScreenSensitive,
+                onCheckedChange = { checked ->
+                    onUpdateLockScreenAndMemory(
+                        settings.allowLockScreenOverlay,
+                        checked,
+                        settings.useSavedMemory,
+                    )
+                },
+            )
+            SettingsSwitchRow(
+                title = "Use Saved Memory & Past Context",
+                subtitle = "Inject your Saved Info preferences into Chat & Voice prompts",
+                checked = settings.useSavedMemory,
+                onCheckedChange = { checked ->
+                    onUpdateLockScreenAndMemory(
+                        settings.allowLockScreenOverlay,
+                        settings.allowLockScreenSensitive,
+                        checked,
+                    )
+                },
+            )
+        }
+
+        // 7. Smart Home (Home Assistant) & Custom Webhook/MCP
+        SettingsCard(title = "Smart Home & Custom MCP", icon = Icons.Rounded.Home) {
+            var haUrl by rememberSaveable(settings.homeAssistantUrl) { mutableStateOf(settings.homeAssistantUrl) }
+            var haToken by rememberSaveable { mutableStateOf("") }
+            var mcpUrl by rememberSaveable(settings.customMcpUrl) { mutableStateOf(settings.customMcpUrl) }
+            var mcpToken by rememberSaveable { mutableStateOf("") }
+            var savedConfirm by rememberSaveable { mutableStateOf(false) }
+
+            Text(
+                text = if (hasHomeAssistantToken) "Home Assistant token stored encrypted on device." else "Optional: connect local Home Assistant or custom HTTP MCP endpoint.",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (hasHomeAssistantToken) EmeraldSafe else TextSecondary,
+            )
+            OutlinedTextField(
+                value = haUrl,
+                onValueChange = { haUrl = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Home Assistant URL (e.g. https://ha.example.com)") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = fieldColors(),
+            )
+            OutlinedTextField(
+                value = haToken,
+                onValueChange = { haToken = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("New Home Assistant Long-Lived Token") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                shape = RoundedCornerShape(14.dp),
+                colors = fieldColors(),
+            )
+            OutlinedTextField(
+                value = mcpUrl,
+                onValueChange = { mcpUrl = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Custom Webhook / MCP URL") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = fieldColors(),
+            )
+            OutlinedTextField(
+                value = mcpToken,
+                onValueChange = { mcpToken = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Optional Webhook Bearer Token") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                shape = RoundedCornerShape(14.dp),
+                colors = fieldColors(),
+            )
+            if (savedConfirm) {
+                Text("Smart Home / MCP settings saved.", color = EmeraldSafe, style = MaterialTheme.typography.labelMedium)
+            }
+            Button(
+                onClick = {
+                    onSaveSmartHomeAndMcp(haUrl, haToken, mcpUrl, mcpToken)
+                    haToken = ""
+                    mcpToken = ""
+                    savedConfirm = true
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = MidnightCard, contentColor = CyanAccent),
+                border = BorderStroke(1.dp, CyanAccent.copy(alpha = 0.5f)),
+            ) {
+                Text("Save Smart Home / MCP Config", fontWeight = FontWeight.Bold)
             }
         }
 
         Spacer(modifier = Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MidnightCard,
+        border = BorderStroke(1.dp, MidnightBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clickable { onCheckedChange(!checked) },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary,
+                )
+            }
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color(0xFF032117),
+                    checkedTrackColor = EmeraldSafe,
+                ),
+            )
+        }
     }
 }
 

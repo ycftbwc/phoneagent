@@ -1,6 +1,7 @@
 package dev.phoneagent.app.data
 
 import android.content.Context
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -19,25 +20,36 @@ class SettingsRepository(private val context: Context) {
     val apiKeyPresent: StateFlow<Boolean> = _apiKeyPresent.asStateFlow()
 
     val settings: Flow<AgentSettings> = context.agentDataStore.data.map { prefs ->
-        AgentSettings(
-            textModel = prefs[KEY_TEXT_MODEL] ?: AgentSettings.DEFAULT_TEXT_MODEL,
-            textThinkingLevel = prefs[KEY_TEXT_THINKING_LEVEL]
-                ?: AgentSettings.DEFAULT_TEXT_THINKING_LEVEL,
-            liveModel = prefs[KEY_LIVE_MODEL] ?: AgentSettings.DEFAULT_LIVE_MODEL,
-            liveThinkingLevel = prefs[KEY_LIVE_THINKING_LEVEL]
-                ?: AgentSettings.DEFAULT_LIVE_THINKING_LEVEL,
-            voiceName = prefs[KEY_VOICE_NAME] ?: "Kore",
-            securityMode = enumValueOrDefault(prefs[KEY_SECURITY_MODE], SecurityMode.ASK_RISKY),
-            privilegePreference = enumValueOrDefault(
-                prefs[KEY_PRIVILEGE_PREF],
-                PrivilegePreference.AUTO_SHIZUKU_FIRST
-            ),
-            voiceInputMode = enumValueOrDefault(prefs[KEY_VOICE_INPUT], VoiceInputMode.HANDS_FREE),
-            voiceOutputRoute = enumValueOrDefault(prefs[KEY_VOICE_OUTPUT], VoiceOutputRoute.AUTO),
-            busNoiseGuard = prefs[KEY_BUS_NOISE_GUARD] ?: true,
-            onboarded = prefs[KEY_ONBOARDED] ?: false,
-        )
+        decodePrefs(prefs)
     }
+
+    private fun decodePrefs(prefs: Preferences): AgentSettings = AgentSettings(
+        textModel = prefs[KEY_TEXT_MODEL] ?: AgentSettings.DEFAULT_TEXT_MODEL,
+        textThinkingLevel = prefs[KEY_TEXT_THINKING_LEVEL]
+            ?: AgentSettings.DEFAULT_TEXT_THINKING_LEVEL,
+        liveModel = prefs[KEY_LIVE_MODEL] ?: AgentSettings.DEFAULT_LIVE_MODEL,
+        liveThinkingLevel = prefs[KEY_LIVE_THINKING_LEVEL]
+            ?: AgentSettings.DEFAULT_LIVE_THINKING_LEVEL,
+        voiceName = prefs[KEY_VOICE_NAME] ?: "Kore",
+        securityMode = enumValueOrDefault(prefs[KEY_SECURITY_MODE], SecurityMode.ASK_RISKY),
+        privilegePreference = enumValueOrDefault(
+            prefs[KEY_PRIVILEGE_PREF],
+            PrivilegePreference.AUTO_SHIZUKU_FIRST
+        ),
+        voiceInputMode = enumValueOrDefault(prefs[KEY_VOICE_INPUT], VoiceInputMode.HANDS_FREE),
+        voiceOutputRoute = enumValueOrDefault(prefs[KEY_VOICE_OUTPUT], VoiceOutputRoute.AUTO),
+        busNoiseGuard = prefs[KEY_BUS_NOISE_GUARD] ?: true,
+        interruptLiveResponses = prefs[KEY_INTERRUPT_LIVE] ?: true,
+        speakSpeedLabel = prefs[KEY_SPEAK_SPEED] ?: "normal",
+        translateLanguage = prefs[KEY_TRANSLATE_LANG] ?: "off",
+        guidedVisionEnabled = prefs[KEY_GUIDED_VISION] ?: false,
+        allowLockScreenOverlay = prefs[KEY_LOCK_OVERLAY] ?: false,
+        allowLockScreenSensitive = prefs[KEY_LOCK_SENSITIVE] ?: false,
+        useSavedMemory = prefs[KEY_USE_MEMORY] ?: true,
+        homeAssistantUrl = prefs[KEY_HA_URL].orEmpty(),
+        customMcpUrl = prefs[KEY_MCP_URL].orEmpty(),
+        onboarded = prefs[KEY_ONBOARDED] ?: false,
+    )
 
     fun getApiKey(): String? = secureKeyStore.loadApiKey()
 
@@ -51,26 +63,16 @@ class SettingsRepository(private val context: Context) {
         _apiKeyPresent.value = false
     }
 
+    fun getHomeAssistantToken(): String? = secureKeyStore.loadSecret(SecureKeyStore.SLOT_HOME_ASSISTANT_TOKEN)
+    fun setHomeAssistantToken(token: String) = secureKeyStore.saveSecret(SecureKeyStore.SLOT_HOME_ASSISTANT_TOKEN, token)
+    fun hasHomeAssistantToken(): Boolean = secureKeyStore.hasSecret(SecureKeyStore.SLOT_HOME_ASSISTANT_TOKEN)
+
+    fun getCustomMcpToken(): String? = secureKeyStore.loadSecret(SecureKeyStore.SLOT_CUSTOM_MCP_TOKEN)
+    fun setCustomMcpToken(token: String) = secureKeyStore.saveSecret(SecureKeyStore.SLOT_CUSTOM_MCP_TOKEN, token)
+
     suspend fun update(transform: (AgentSettings) -> AgentSettings) {
         context.agentDataStore.edit { prefs ->
-            val current = AgentSettings(
-                textModel = prefs[KEY_TEXT_MODEL] ?: AgentSettings.DEFAULT_TEXT_MODEL,
-                textThinkingLevel = prefs[KEY_TEXT_THINKING_LEVEL]
-                    ?: AgentSettings.DEFAULT_TEXT_THINKING_LEVEL,
-                liveModel = prefs[KEY_LIVE_MODEL] ?: AgentSettings.DEFAULT_LIVE_MODEL,
-                liveThinkingLevel = prefs[KEY_LIVE_THINKING_LEVEL]
-                    ?: AgentSettings.DEFAULT_LIVE_THINKING_LEVEL,
-                voiceName = prefs[KEY_VOICE_NAME] ?: "Kore",
-                securityMode = enumValueOrDefault(prefs[KEY_SECURITY_MODE], SecurityMode.ASK_RISKY),
-                privilegePreference = enumValueOrDefault(
-                    prefs[KEY_PRIVILEGE_PREF],
-                    PrivilegePreference.AUTO_SHIZUKU_FIRST
-                ),
-                voiceInputMode = enumValueOrDefault(prefs[KEY_VOICE_INPUT], VoiceInputMode.HANDS_FREE),
-                voiceOutputRoute = enumValueOrDefault(prefs[KEY_VOICE_OUTPUT], VoiceOutputRoute.AUTO),
-                busNoiseGuard = prefs[KEY_BUS_NOISE_GUARD] ?: true,
-                onboarded = prefs[KEY_ONBOARDED] ?: false,
-            )
+            val current = decodePrefs(prefs)
             val next = transform(current)
             prefs[KEY_TEXT_MODEL] = next.textModel.ifBlank { AgentSettings.DEFAULT_TEXT_MODEL }
             prefs[KEY_TEXT_THINKING_LEVEL] = next.textThinkingLevel.ifBlank {
@@ -86,6 +88,15 @@ class SettingsRepository(private val context: Context) {
             prefs[KEY_VOICE_INPUT] = next.voiceInputMode.name
             prefs[KEY_VOICE_OUTPUT] = next.voiceOutputRoute.name
             prefs[KEY_BUS_NOISE_GUARD] = next.busNoiseGuard
+            prefs[KEY_INTERRUPT_LIVE] = next.interruptLiveResponses
+            prefs[KEY_SPEAK_SPEED] = next.speakSpeedLabel.ifBlank { "normal" }
+            prefs[KEY_TRANSLATE_LANG] = next.translateLanguage.ifBlank { "off" }
+            prefs[KEY_GUIDED_VISION] = next.guidedVisionEnabled
+            prefs[KEY_LOCK_OVERLAY] = next.allowLockScreenOverlay
+            prefs[KEY_LOCK_SENSITIVE] = next.allowLockScreenSensitive
+            prefs[KEY_USE_MEMORY] = next.useSavedMemory
+            prefs[KEY_HA_URL] = next.homeAssistantUrl.trim()
+            prefs[KEY_MCP_URL] = next.customMcpUrl.trim()
             prefs[KEY_ONBOARDED] = next.onboarded
         }
     }
@@ -106,6 +117,15 @@ class SettingsRepository(private val context: Context) {
         private val KEY_VOICE_INPUT = stringPreferencesKey("voice_input_mode")
         private val KEY_VOICE_OUTPUT = stringPreferencesKey("voice_output_route")
         private val KEY_BUS_NOISE_GUARD = booleanPreferencesKey("bus_noise_guard")
+        private val KEY_INTERRUPT_LIVE = booleanPreferencesKey("interrupt_live_responses")
+        private val KEY_SPEAK_SPEED = stringPreferencesKey("speak_speed_label")
+        private val KEY_TRANSLATE_LANG = stringPreferencesKey("translate_language")
+        private val KEY_GUIDED_VISION = booleanPreferencesKey("guided_vision_enabled")
+        private val KEY_LOCK_OVERLAY = booleanPreferencesKey("allow_lock_screen_overlay")
+        private val KEY_LOCK_SENSITIVE = booleanPreferencesKey("allow_lock_screen_sensitive")
+        private val KEY_USE_MEMORY = booleanPreferencesKey("use_saved_memory")
+        private val KEY_HA_URL = stringPreferencesKey("home_assistant_url")
+        private val KEY_MCP_URL = stringPreferencesKey("custom_mcp_url")
         private val KEY_ONBOARDED = booleanPreferencesKey("onboarded")
     }
 }

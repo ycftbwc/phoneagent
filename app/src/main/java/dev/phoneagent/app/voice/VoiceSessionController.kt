@@ -4,6 +4,10 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
 import dev.phoneagent.app.data.AgentSettings
+import dev.phoneagent.app.data.AssistantMemoryStore
+import dev.phoneagent.app.data.ChatHistoryStore
+import dev.phoneagent.app.data.SavedChatMessage
+import dev.phoneagent.app.gemini.ChatRole
 import dev.phoneagent.app.gemini.GeminiLiveVoiceClient
 import dev.phoneagent.app.gemini.LiveVoiceEvent
 import dev.phoneagent.app.privilege.CommandExecutor
@@ -38,6 +42,9 @@ data class VoiceUiState(
     val assistantThinking: Boolean = false,
     val screenSharing: Boolean = false,
     val screenShareSource: String? = null,
+    val cameraStreaming: Boolean = false,
+    val useFrontCamera: Boolean = false,
+    val guidedVisionActive: Boolean = false,
     val liveUserTranscript: String = "",
     val liveAssistantTranscript: String = "",
     val lastToolNote: String = "",
@@ -54,6 +61,8 @@ class VoiceSessionController(
     private val screenCaptureManager: ScreenCaptureManager,
     private val settingsProvider: () -> AgentSettings,
     private val apiKeyProvider: () -> String?,
+    private val memoryStore: AssistantMemoryStore = AssistantMemoryStore(null),
+    private val chatHistoryStore: ChatHistoryStore? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var eventJob: Job? = null
@@ -67,6 +76,9 @@ class VoiceSessionController(
     private var assistantTurnEnded = true
     private var userTurnEnded = true
     private var interactionInProgress = false
+    private val recordedLiveMessages = mutableListOf<SavedChatMessage>()
+    private var lastSavedUserChunk = ""
+    private var lastSavedAssistantChunk = ""
 
     fun startSession() {
         val apiKey = apiKeyProvider()?.trim().orEmpty()
@@ -97,7 +109,13 @@ class VoiceSessionController(
         assistantTurnEnded = true
         userTurnEnded = true
         interactionInProgress = false
-        _state.value = VoiceUiState(connectionState = VoiceConnectionState.CONNECTING)
+        recordedLiveMessages.clear()
+        lastSavedUserChunk = ""
+        lastSavedAssistantChunk = ""
+        _state.value = VoiceUiState(
+            connectionState = VoiceConnectionState.CONNECTING,
+            guidedVisionActive = settings.guidedVisionEnabled,
+        )
 
         val svcIntent = Intent(context, VoiceAgentService::class.java).apply {
             action = VoiceAgentService.ACTION_START
@@ -122,10 +140,12 @@ class VoiceSessionController(
             toolDispatcher = toolDispatcher,
             scope = scope,
             thinkingLevel = settings.liveThinkingLevel,
+            interruptLiveResponses = settings.interruptLiveResponses,
         )
     }
 
     fun stopSession() {
+        flushPendingTranscriptToHistory()
         stopScreenSharing()
         screenCaptureManager.releaseMediaProjection()
         eventJob?.cancel()
@@ -185,6 +205,44 @@ class VoiceSessionController(
                 it.copy(lastToolNote = "Camera photo sent to Gemini Live")
             }
         }
+    }
+
+    fun sendCameraStreamFrame(jpegBytes: ByteArray) {
+        if (_state.value.connectionState == VoiceConnectionState.LIVE &&
+            _state.value.cameraStreaming &&
+            jpegBytes.isNotEmpty()
+        ) {
+            liveClient.sendVideoFrame(jpegBytes)
+        }
+    }
+
+    fun setCameraStreaming(active: Boolean, useFrontCamera: Boolean = _state.value.useFrontCamera) {
+        _state.update {
+            it.copy(
+                cameraStreaming = active && it.connectionState == VoiceConnectionState.LIVE,
+                useFrontCamera = useFrontCamera,
+            )
+        }
+    }
+
+    fun toggleGuidedVision() {
+        val next = !_state.value.guidedVisionActive
+        _state.update { it.copy(guidedVisionActive = next) }
+        if (_state.value.connectionState == VoiceConnectionState.LIVE) {
+            liveClient.sendText(
+                if (next) {
+                    "Guided Vision ON: actively describe what the camera/screen sees, read small labels clearly, identify colors, and give gentle framing directions."
+                } else {
+                    "Guided Vision OFF."
+                }
+            )
+        }
+    }
+
+    fun interruptLiveOutput() {
+        audioEngine.flushOutput()
+        assistantTurnEnded = true
+        _state.update { it.copy(assistantSpeaking = false, assistantThinking = false) }
     }
 
     fun hasZeroPromptScreenCapture(): Boolean = screenCaptureManager.hasZeroPromptCapture()
@@ -349,6 +407,7 @@ class VoiceSessionController(
             is LiveVoiceEvent.TurnComplete -> {
                 assistantTurnEnded = true
                 userTurnEnded = true
+                captureCompletedTurn()
                 _state.update {
                     it.copy(
                         assistantSpeaking = false,
@@ -358,6 +417,7 @@ class VoiceSessionController(
             }
 
             is LiveVoiceEvent.Error -> {
+                flushPendingTranscriptToHistory()
                 stopScreenSharing()
                 screenCaptureManager.releaseMediaProjection()
                 audioEngine.stop()
@@ -376,6 +436,7 @@ class VoiceSessionController(
             }
 
             is LiveVoiceEvent.Disconnected -> {
+                flushPendingTranscriptToHistory()
                 stopScreenSharing()
                 screenCaptureManager.releaseMediaProjection()
                 audioEngine.stop()
@@ -395,19 +456,63 @@ class VoiceSessionController(
         }
     }
 
+    private fun captureCompletedTurn() {
+        val st = _state.value
+        val u = st.liveUserTranscript.trim()
+        val a = st.liveAssistantTranscript.trim()
+        if (u.isNotBlank() && u != lastSavedUserChunk) {
+            recordedLiveMessages += SavedChatMessage(role = ChatRole.USER, text = u)
+            lastSavedUserChunk = u
+        }
+        if (a.isNotBlank() && a != lastSavedAssistantChunk) {
+            recordedLiveMessages += SavedChatMessage(role = ChatRole.ASSISTANT, text = a, modelUsed = settingsProvider().liveModel)
+            lastSavedAssistantChunk = a
+        }
+    }
+
+    private fun flushPendingTranscriptToHistory() {
+        captureCompletedTurn()
+        if (recordedLiveMessages.isNotEmpty()) {
+            chatHistoryStore?.appendToSessionOrNew(
+                newMessages = recordedLiveMessages.toList(),
+                source = "voice",
+                defaultTitle = "Voice Live Session",
+            )
+            recordedLiveMessages.clear()
+        }
+    }
+
     private fun buildVoiceSystemInstruction(
         deviceSummary: String,
         settings: AgentSettings,
-    ): String = """
-        You are PhoneAgent Voice, a fast, concise, deeply integrated Android assistant running on the user's phone.
-        The user may be commuting (on a bus, metro, or walking), so keep spoken replies crisp, natural, and direct.
-        Use your declared tools whenever asked to check device info, weather, web search, webpages, notes/shopping lists, timed reminders, routines, maps navigation, playing music/media, messaging apps, camera, alarms/timers, volume/ringer/media/brightness/DND/battery-saver/flashlight, opening apps, notifications/calendar/contacts, clipboard, screenshots, screen inspection/tapping, or shell commands via Shizuku/root.
-        If the user asks what is on their screen or asks you to read/look at the screen, call `see_screen` (which captures a fresh visual screenshot frame and sends it directly into this Live session, plus UI hierarchy context if available).
-        If the user invokes a routine (e.g. "Commute Mode", "Morning Briefing"), call `manage_routines(action="run", name=...)` and carry out the steps.
-        Current security mode: ${settings.securityMode.name}.
-        For run_shell in AUTO_AGENT mode, set agentMarkedRisky=true and explain agentRiskReason if a command could delete data, alter critical settings, or disrupt connectivity.
-        Never read back sensitive credentials or tokens aloud.
-
-        $deviceSummary
-    """.trimIndent()
+    ): String = buildString {
+        appendLine("You are PhoneAgent Voice, a fast, concise, deeply integrated Android assistant running on the user's phone.")
+        appendLine("The user may be commuting (on a bus, metro, or walking), so keep spoken replies crisp, natural, and direct.")
+        val activeGem = memoryStore.activeGem()
+        if (activeGem.instructions.isNotBlank()) {
+            appendLine("Active Persona (${activeGem.name}): ${activeGem.instructions}")
+        }
+        val memoryBlock = if (settings.useSavedMemory) memoryStore.savedMemoryPromptBlock() else ""
+        if (memoryBlock.isNotBlank()) {
+            appendLine(memoryBlock)
+        }
+        when (settings.speakSpeedLabel.lowercase()) {
+            "slow" -> appendLine("Speaking Style: Speak slightly slower and clearly with brief pauses.")
+            "fast" -> appendLine("Speaking Style: Speak briskly and concisely.")
+        }
+        if (!settings.translateLanguage.equals("off", ignoreCase = true) && settings.translateLanguage.isNotBlank()) {
+            appendLine("Live Interpreter Mode: Actively translate what the user says into ${settings.translateLanguage} (and back naturally) unless asked to stop.")
+        }
+        if (settings.guidedVisionEnabled) {
+            appendLine("Guided Vision Active: Whenever viewing camera or screen frames, give clear audio cues, read labels verbatim, describe objects/colors, and help frame the camera.")
+        }
+        appendLine("Use your declared tools whenever asked to check device info, weather, free live web search, deep research, places, news/crypto/stocks, YouTube info, dictionary, math/units/currency conversions, random tools, notes/lists, reminders, scheduled AI actions, Canvas, routines, Gems, saved info, past chat search, navigation, music playback/now-playing, messaging apps, inline notification replies, camera, alarms/timers, listing/launching app activities (Activity Launcher), system toggles, opening settings, finding phone, Smart Home, or shell commands.")
+        appendLine("If the user asks what is on their screen or asks you to read/look at the screen, call `see_screen`.")
+        appendLine("If the user invokes a routine (e.g. 'Commute Mode', 'Morning Briefing'), call `manage_routines(action=\"run\", name=...)` and carry out the steps.")
+        appendLine("Current security mode: ${settings.securityMode.name}.")
+        appendLine("For run_shell in AUTO_AGENT mode, set agentMarkedRisky=true and explain agentRiskReason if a command could delete data, alter critical settings, or disrupt connectivity.")
+        appendLine("Never read back sensitive credentials or tokens aloud.")
+        appendLine()
+        append(deviceSummary)
+    }
 }

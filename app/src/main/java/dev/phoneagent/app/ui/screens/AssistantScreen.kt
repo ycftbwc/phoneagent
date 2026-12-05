@@ -1,6 +1,13 @@
 package dev.phoneagent.app.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -20,6 +27,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,17 +40,27 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -53,6 +71,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -68,6 +87,7 @@ import androidx.compose.ui.unit.dp
 import dev.phoneagent.app.data.AgentSettings
 import dev.phoneagent.app.data.SecurityMode
 import dev.phoneagent.app.gemini.ChatRole
+import dev.phoneagent.app.gemini.ImageAttachment
 import dev.phoneagent.app.gemini.ToolTraceItem
 import dev.phoneagent.app.privilege.PrivilegeBackend
 import dev.phoneagent.app.privilege.PrivilegeSnapshot
@@ -93,12 +113,14 @@ private data class QuickActionChip(
 private val COMMUTER_QUICK_ACTIONS = listOf(
     QuickActionChip("Morning Briefing", "Run my Morning Briefing routine."),
     QuickActionChip("Weather", "What is the weather right now?"),
+    QuickActionChip("Top News", "Give me today's top news headlines."),
     QuickActionChip("Commute Mode", "Run my Commute Mode routine."),
     QuickActionChip("Battery & Net", "Check my battery level, charging state, Wi-Fi, and mobile network status."),
+    QuickActionChip("What's on screen?", "Read what is currently on my screen and summarize it."),
+    QuickActionChip("Read Notifications", "Read my recent notifications and summarize anything important."),
+    QuickActionChip("Now Playing", "What song or media is playing right now?"),
     QuickActionChip("Mute Media", "Mute media volume right now."),
     QuickActionChip("DND Priority", "Set Do Not Disturb to priority only."),
-    QuickActionChip("Read Notifications", "Read my recent notifications and summarize anything important."),
-    QuickActionChip("What's on screen?", "Read what is currently on my screen and summarize it."),
     QuickActionChip("15m Timer", "Set a 15 minute timer."),
     QuickActionChip("Flashlight", "Toggle the flashlight."),
 )
@@ -108,26 +130,64 @@ fun AssistantScreen(
     uiState: AssistantUiState,
     settings: AgentSettings,
     privilegeStatus: PrivilegeSnapshot,
-    onSendMessage: (String, ByteArray?) -> Unit,
+    activeGemName: String,
+    speakingMessageId: String?,
+    onSendMessage: (String, List<ImageAttachment>) -> Unit,
     onClearChat: () -> Unit,
+    onNewChatSession: () -> Unit,
     onNavigateToVoice: () -> Unit,
+    onNavigateToHub: () -> Unit,
+    onToggleSpeak: (String, String) -> Unit,
+    onOpenCanvas: (String, String, String) -> Unit,
+    onConsumeSharedPrompt: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     var inputText by rememberSaveable { mutableStateOf("") }
-    var pendingPhotoBytes by remember { mutableStateOf<ByteArray?>(null) }
+    val pendingAttachments = remember { mutableStateListOf<ImageAttachment>() }
+    var showAttachMenu by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+
+    LaunchedEffect(uiState.pendingSharedText) {
+        val incoming = uiState.pendingSharedText
+        if (!incoming.isNullOrBlank()) {
+            inputText = incoming
+            onConsumeSharedPrompt()
+        }
+    }
 
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicturePreview()
     ) { bitmap ->
         if (bitmap != null) {
-            pendingPhotoBytes = ScreenBitmapUtils.bitmapToScaledJpeg(
+            val jpeg = ScreenBitmapUtils.bitmapToScaledJpeg(
                 bitmap = bitmap,
                 maxDim = 1024,
                 quality = 78,
                 recycleInput = false,
             )
+            pendingAttachments += ImageAttachment(jpeg, "image/jpeg", "camera.jpg")
+        }
+    }
+
+    val galleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            readUriAsAttachment(context, uri, forceImageCompress = true)?.let {
+                pendingAttachments += it
+            }
+        }
+    }
+
+    val fileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            readUriAsAttachment(context, uri, forceImageCompress = false)?.let {
+                pendingAttachments += it
+            }
         }
     }
 
@@ -177,12 +237,38 @@ fun AssistantScreen(
                     StatusChip(text = settings.securityMode.label, accent = secColor)
 
                     StatusChip(text = settings.textModel, accent = TextSecondary)
+                    Surface(
+                        color = CyanAccent.copy(alpha = 0.13f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, CyanAccent.copy(alpha = 0.4f)),
+                        modifier = Modifier.clickable { onNavigateToHub() },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = CyanAccent, modifier = Modifier.size(13.dp))
+                            Text(activeGemName, style = MaterialTheme.typography.labelMedium, color = CyanAccent, maxLines = 1)
+                        }
+                    }
+                }
+
+                IconButton(
+                    onClick = onNewChatSession,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "New Chat",
+                        tint = CyanAccent,
+                    )
                 }
 
                 if (uiState.messages.isNotEmpty()) {
                     IconButton(
                         onClick = onClearChat,
-                        modifier = Modifier.size(52.dp),
+                        modifier = Modifier.size(44.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.DeleteOutline,
@@ -243,7 +329,20 @@ fun AssistantScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     items(uiState.messages, key = { it.id }) { msg ->
-                        ChatBubble(item = msg)
+                        ChatBubble(
+                            item = msg,
+                            isSpeaking = speakingMessageId == "msg_${msg.id}",
+                            onToggleSpeak = { onToggleSpeak("msg_${msg.id}", msg.text) },
+                            onOpenCanvas = {
+                                val firstLine = msg.text.lineSequence().firstOrNull()?.take(36)?.ifBlank { "Assistant Draft" } ?: "Assistant Draft"
+                                val fmt = if (msg.text.contains("<html", ignoreCase = true)) "html" else "markdown"
+                                onOpenCanvas(firstLine, msg.text, fmt)
+                            },
+                            onCopy = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("PhoneAgent", msg.text))
+                            },
+                        )
                     }
 
                     if (uiState.isBusy) {
@@ -296,7 +395,7 @@ fun AssistantScreen(
                             .heightIn(min = 56.dp)
                             .clip(RoundedCornerShape(18.dp))
                             .clickable(enabled = !uiState.isBusy) {
-                                onSendMessage(action.prompt, null)
+                                onSendMessage(action.prompt, emptyList())
                             },
                     ) {
                         Row(
@@ -329,37 +428,41 @@ fun AssistantScreen(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                pendingPhotoBytes?.let { bytes ->
+                if (pendingAttachments.isNotEmpty()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
                             .padding(start = 12.dp, end = 12.dp, top = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Surface(
-                            color = EmeraldSafe.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, EmeraldSafe.copy(alpha = 0.5f)),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        pendingAttachments.forEachIndexed { idx, att ->
+                            Surface(
+                                color = EmeraldSafe.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, EmeraldSafe.copy(alpha = 0.5f)),
                             ) {
-                                Text(
-                                    text = "Photo attached (${bytes.size / 1024} KB)",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = EmeraldSafe,
-                                )
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Remove photo",
-                                    tint = EmeraldSafe,
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .clickable { pendingPhotoBytes = null },
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "${att.fileName.ifBlank { att.mimeType }} (${att.bytes.size / 1024} KB)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = EmeraldSafe,
+                                        maxLines = 1,
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Remove attachment",
+                                        tint = EmeraldSafe,
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .clickable { pendingAttachments.removeAt(idx) },
+                                    )
+                                }
                             }
                         }
                     }
@@ -391,21 +494,52 @@ fun AssistantScreen(
                         }
                     }
 
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MidnightCard,
-                        border = BorderStroke(1.dp, MidnightBorder),
-                        modifier = Modifier
-                            .size(56.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .clickable { cameraLauncher.launch(null) },
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.CameraAlt,
-                                contentDescription = "Attach Camera Photo",
-                                tint = TextPrimary,
-                                modifier = Modifier.size(24.dp),
+                    Box {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MidnightCard,
+                            border = BorderStroke(1.dp, MidnightBorder),
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .clickable { showAttachMenu = true },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AttachFile,
+                                    contentDescription = "Attach file, photo, or camera",
+                                    tint = TextPrimary,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = showAttachMenu,
+                            onDismissRequest = { showAttachMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Take Camera Photo") },
+                                leadingIcon = { Icon(Icons.Rounded.CameraAlt, contentDescription = null) },
+                                onClick = {
+                                    showAttachMenu = false
+                                    cameraLauncher.launch(null)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Pick Photo from Gallery") },
+                                leadingIcon = { Icon(Icons.Rounded.PhotoLibrary, contentDescription = null) },
+                                onClick = {
+                                    showAttachMenu = false
+                                    galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Attach PDF / Audio / Doc / Code") },
+                                leadingIcon = { Icon(Icons.Rounded.Description, contentDescription = null) },
+                                onClick = {
+                                    showAttachMenu = false
+                                    fileLauncher.launch(arrayOf("application/pdf", "text/*", "audio/*", "image/*"))
+                                },
                             )
                         }
                     }
@@ -432,7 +566,7 @@ fun AssistantScreen(
                         ),
                     )
 
-                    val canSend = (inputText.isNotBlank() || pendingPhotoBytes != null) && !uiState.isBusy
+                    val canSend = (inputText.isNotBlank() || pendingAttachments.isNotEmpty()) && !uiState.isBusy
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = if (canSend) CyanAccent else MidnightCard,
@@ -441,10 +575,10 @@ fun AssistantScreen(
                             .clip(RoundedCornerShape(18.dp))
                             .clickable(enabled = canSend) {
                                 val toSend = inputText
-                                val photo = pendingPhotoBytes
+                                val atts = pendingAttachments.toList()
                                 inputText = ""
-                                pendingPhotoBytes = null
-                                onSendMessage(toSend, photo)
+                                pendingAttachments.clear()
+                                onSendMessage(toSend, atts)
                             },
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -481,7 +615,13 @@ private fun StatusChip(text: String, accent: Color) {
 }
 
 @Composable
-private fun ChatBubble(item: UiChatItem) {
+private fun ChatBubble(
+    item: UiChatItem,
+    isSpeaking: Boolean,
+    onToggleSpeak: () -> Unit,
+    onOpenCanvas: () -> Unit,
+    onCopy: () -> Unit,
+) {
     val isUser = item.role == ChatRole.USER
     val bubbleColor = when {
         item.isError -> RoseRisk.copy(alpha = 0.14f)
@@ -523,17 +663,79 @@ private fun ChatBubble(item: UiChatItem) {
                     ToolTracesSection(traces = item.toolTraces)
                 }
 
-                item.modelUsed?.let { model ->
-                    Text(
-                        text = model,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = TextSecondary,
-                    )
+                if (!isUser && !item.isError) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = item.modelUsed.orEmpty(),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextSecondary,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            IconButton(onClick = onToggleSpeak, modifier = Modifier.size(34.dp)) {
+                                Icon(
+                                    imageVector = if (isSpeaking) Icons.Rounded.Stop else Icons.Rounded.VolumeUp,
+                                    contentDescription = if (isSpeaking) "Stop listening" else "Listen",
+                                    tint = if (isSpeaking) RoseRisk else CyanAccent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            IconButton(onClick = onOpenCanvas, modifier = Modifier.size(34.dp)) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Description,
+                                    contentDescription = "Open in Canvas",
+                                    tint = CyanAccent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            IconButton(onClick = onCopy, modifier = Modifier.size(34.dp)) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = "Copy",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    item.modelUsed?.let { model ->
+                        Text(
+                            text = model,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextSecondary,
+                        )
+                    }
                 }
             }
         }
     }
 }
+
+private fun readUriAsAttachment(
+    context: Context,
+    uri: Uri,
+    forceImageCompress: Boolean,
+): ImageAttachment? = runCatching {
+    val mime = context.contentResolver.getType(uri) ?: if (forceImageCompress) "image/jpeg" else "application/octet-stream"
+    var name = uri.lastPathSegment ?: "file"
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+        if (c.moveToFirst()) name = c.getString(0) ?: name
+    }
+    val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+    if (rawBytes.size > 15 * 1024 * 1024) return null
+    if (mime.startsWith("image/") && (forceImageCompress || rawBytes.size > 1_200_000)) {
+        val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+        if (bmp != null) {
+            val scaled = ScreenBitmapUtils.bitmapToScaledJpeg(bmp, maxDim = 1280, quality = 80, recycleInput = true)
+            return@runCatching ImageAttachment(scaled, "image/jpeg", name)
+        }
+    }
+    ImageAttachment(rawBytes, mime, name)
+}.getOrNull()
 
 @Composable
 private fun ToolTracesSection(traces: List<ToolTraceItem>) {

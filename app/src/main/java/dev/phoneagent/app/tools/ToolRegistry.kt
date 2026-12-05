@@ -1,16 +1,21 @@
 package dev.phoneagent.app.tools
 
+import android.app.KeyguardManager
 import android.content.Context
 import dev.phoneagent.app.data.AgentSettings
 import dev.phoneagent.app.data.AssistantMemoryStore
 import dev.phoneagent.app.data.AuditEntry
 import dev.phoneagent.app.data.AuditLogStore
 import dev.phoneagent.app.data.AuditOutcome
+import dev.phoneagent.app.data.ChatHistoryStore
+import dev.phoneagent.app.data.SettingsRepository
 import dev.phoneagent.app.privilege.CommandExecutor
 import dev.phoneagent.app.security.CommandRiskClassifier
 import dev.phoneagent.app.security.ConfirmationDecision
 import dev.phoneagent.app.security.ConfirmationGate
+import dev.phoneagent.app.security.RiskLevel
 import dev.phoneagent.app.security.SecretRedactor
+import dev.phoneagent.app.voice.SpeechReadAloudManager
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -19,6 +24,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -26,7 +32,7 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 class ToolRegistry(
-    context: Context,
+    private val appContext: Context,
     private val commandExecutor: CommandExecutor,
     private val confirmationGate: ConfirmationGate,
     permissionBroker: PermissionBroker,
@@ -34,18 +40,18 @@ class ToolRegistry(
     private val auditLogStore: AuditLogStore,
     private val settingsProvider: () -> AgentSettings,
     screenCaptureManager: ScreenCaptureManager? = null,
-    memoryStore: AssistantMemoryStore = AssistantMemoryStore(context.applicationContext),
-    webToolsHelper: WebToolsHelper = WebToolsHelper(
-        client = okhttp3.OkHttpClient(),
-        apiKeyProvider = { null },
-        modelProvider = { AgentSettings.DEFAULT_TEXT_MODEL },
-    ),
+    memoryStore: AssistantMemoryStore = AssistantMemoryStore(appContext.applicationContext),
+    chatHistoryStore: ChatHistoryStore? = null,
+    httpClient: okhttp3.OkHttpClient = okhttp3.OkHttpClient(),
+    settingsRepository: SettingsRepository = SettingsRepository(appContext.applicationContext),
+    readAloudManager: SpeechReadAloudManager = SpeechReadAloudManager(appContext.applicationContext),
+    webToolsHelper: WebToolsHelper = WebToolsHelper(client = httpClient),
     liveScreenFrameSink: ((ByteArray) -> Boolean)? = null,
     visionScreenAnalyzer: (suspend (ByteArray, String) -> String?)? = null,
 ) : AgentToolDispatcher {
 
     private val tools = AssistantTools(
-        context = context.applicationContext,
+        context = appContext.applicationContext,
         commandExecutor = commandExecutor,
         permissionBroker = permissionBroker,
         contextCollector = contextCollector,
@@ -56,13 +62,25 @@ class ToolRegistry(
     )
 
     private val extendedTools = AssistantExtendedTools(
-        context = context.applicationContext,
+        context = appContext.applicationContext,
         baseTools = tools,
         commandExecutor = commandExecutor,
         permissionBroker = permissionBroker,
         memoryStore = memoryStore,
         webToolsHelper = webToolsHelper,
         screenCaptureManager = screenCaptureManager,
+        settingsProvider = settingsProvider,
+        chatHistoryStore = chatHistoryStore,
+    )
+
+    private val systemExtraTools = AndroidSystemExtraTools(
+        context = appContext.applicationContext,
+        baseTools = tools,
+        commandExecutor = commandExecutor,
+        permissionBroker = permissionBroker,
+        httpClient = httpClient,
+        settingsRepository = settingsRepository,
+        readAloudManager = readAloudManager,
         settingsProvider = settingsProvider,
     )
 
@@ -283,10 +301,21 @@ class ToolRegistry(
         ),
         ToolDeclarationSpec(
             name = "web_search",
-            description = "Search the live web using Google Search grounding for current news, facts, sports scores, conversions, or transit info.",
+            description = "Search the live web (free open web search, DuckDuckGo + Wikipedia) for current facts, articles, and general answers.",
             parametersSchema = schema(
                 properties = mapOf("query" to prop("string", "Search query")),
                 required = listOf("query"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "deep_research",
+            description = "Run multi-angle web research on a complex topic, reading multiple public sources in parallel and returning cited excerpts.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "topic" to prop("string", "Research topic"),
+                    "focus_angles" to prop("string", "Optional comma-separated subtopics"),
+                ),
+                required = listOf("topic"),
             ),
         ),
         ToolDeclarationSpec(
@@ -442,6 +471,287 @@ class ToolRegistry(
             ),
         ),
         ToolDeclarationSpec(
+            name = "search_places",
+            description = "Find nearby places, businesses, addresses, coordinates, hours, and restaurants via free OpenStreetMap lookup.",
+            parametersSchema = schema(
+                properties = mapOf("query" to prop("string", "Place name or category (e.g. 'pharmacy near Kadikoy' or 'coffee')")),
+                required = listOf("query"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "youtube_info",
+            description = "Look up YouTube videos or extract title, channel, description, and public captions/transcript for a YouTube URL.",
+            parametersSchema = schema(
+                properties = mapOf("url_or_query" to prop("string", "YouTube video URL or video search query")),
+                required = listOf("url_or_query"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "news_briefing",
+            description = "Get latest news headlines by topic/query plus optional live crypto & stock price quotes.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "topic_or_query" to prop("string", "News section (world, business, tech, science, sports, health) or search query"),
+                    "crypto_ids" to prop("string", "Optional CoinGecko IDs comma-separated (e.g. 'bitcoin,ethereum')"),
+                    "stock_symbol" to prop("string", "Optional ticker symbol (e.g. 'GOOGL', 'AAPL')"),
+                ),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "dictionary_lookup",
+            description = "Look up English definitions, phonetics, and usage examples for a word.",
+            parametersSchema = schema(
+                properties = mapOf("word" to prop("string", "English word to define")),
+                required = listOf("word"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "calculate_and_convert",
+            description = "Evaluate math expressions accurately, convert physical units (length/mass/temp/volume/speed/data/time/area/energy/pressure/angle), or convert 160+ live currencies.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "expression" to prop("string", "Optional math expression, e.g. '(1250 * 1.18) / sqrt(16)'"),
+                    "value" to prop("number", "Numeric value to convert"),
+                    "from_unit" to prop("string", "Source unit (e.g. km, miles, C, kg, mb, usd)"),
+                    "to_unit" to prop("string", "Target unit"),
+                    "from_currency" to prop("string", "3-letter source ISO currency code (e.g. USD)"),
+                    "to_currency" to prop("string", "3-letter target ISO currency code (e.g. TRY, EUR)"),
+                ),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "random_utility",
+            description = "Flip a coin, roll NdM dice, pick a random number, choose from options, or shuffle a list.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "mode" to prop("string", "Mode: coin, dice, number, pick, shuffle"),
+                    "count" to prop("integer", "Number of coins/dice (default 1)"),
+                    "sides" to prop("integer", "Dice sides (default 6)"),
+                    "min" to prop("integer", "Range min (default 1)"),
+                    "max" to prop("integer", "Range max (default 100)"),
+                    "choices" to prop("string", "Comma-separated options for pick/shuffle"),
+                ),
+                required = listOf("mode"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "reply_to_notification",
+            description = "Send an inline reply directly to an incoming chat notification (WhatsApp, Messages, Telegram, Slack, etc.) without opening the app.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "target" to prop("string", "Sender name, title, app name, or notification key"),
+                    "message" to prop("string", "Reply text to send"),
+                ),
+                required = listOf("target", "message"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "dismiss_notification",
+            description = "Dismiss a matching notification or clear all notifications ('all').",
+            parametersSchema = schema(
+                properties = mapOf("target" to prop("string", "App/sender name, notification key, or 'all'")),
+                required = listOf("target"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "get_now_playing",
+            description = "Inspect currently playing track/artist/album and playback state via Android MediaSession.",
+            parametersSchema = schema(emptyMap()),
+        ),
+        ToolDeclarationSpec(
+            name = "search_device_photos",
+            description = "Search local photos and screenshots on the phone by filename, album, or date.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "query" to prop("string", "Optional keyword or YYYY-MM date filter"),
+                    "album" to prop("string", "Optional album name filter (e.g. Screenshots, Camera)"),
+                    "limit" to prop("integer", "Max results (default 15)"),
+                ),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "manage_calendar",
+            description = "Update or delete/cancel an existing calendar event by ID or title.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "Action: update or delete"),
+                    "event_id" to prop("integer", "Calendar event ID if known"),
+                    "title" to prop("string", "Existing event title substring to match"),
+                    "new_title" to prop("string", "Updated title"),
+                    "new_location" to prop("string", "Updated location"),
+                    "start_epoch_ms" to prop("integer", "Updated start epoch ms"),
+                    "end_epoch_ms" to prop("integer", "Updated end epoch ms"),
+                ),
+                required = listOf("action"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "phone_call_action",
+            description = "Answer an incoming ringing call, end the active call, or silence the ringer.",
+            parametersSchema = schema(
+                properties = mapOf("action" to prop("string", "Action: answer, end, or silence")),
+                required = listOf("action"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "toggle_system_setting",
+            description = "Toggle system settings such as nfc, auto_rotate, dark_mode, location, or open hotspot settings.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "setting" to prop("string", "Setting: nfc, auto_rotate, dark_mode, location, hotspot"),
+                    "enabled" to prop("boolean", "True to turn on, false to turn off"),
+                ),
+                required = listOf("setting", "enabled"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "open_settings",
+            description = "Open a specific Android Settings page (wifi, bluetooth, display, sound, battery, storage, apps, notifications, accessibility, security, privacy, language, location, nfc, default_assistant, about).",
+            parametersSchema = schema(
+                properties = mapOf("section" to prop("string", "Settings section name")),
+                required = listOf("section"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "find_my_phone",
+            description = "Ring the phone at alarm volume and blink the flashlight to help locate the device.",
+            parametersSchema = schema(
+                properties = mapOf("seconds" to prop("integer", "Ring duration in seconds (2-12, default 5)")),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "launch_song_search",
+            description = "Launch Sound/Song recognition to identify music playing nearby.",
+            parametersSchema = schema(emptyMap()),
+        ),
+        ToolDeclarationSpec(
+            name = "get_device_diagnostics",
+            description = "Inspect RAM, internal storage, step counter (if permitted), and specific app version/permissions.",
+            parametersSchema = schema(
+                properties = mapOf("package_name" to prop("string", "Optional package ID to inspect")),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "smart_home_control",
+            description = "Control smart home devices via configured Home Assistant REST API or open Google Home.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "domain" to prop("string", "Home Assistant domain (e.g. light, switch, climate, scene, lock)"),
+                    "service" to prop("string", "Service name (e.g. turn_on, turn_off, toggle, set_temperature)"),
+                    "entity_id" to prop("string", "Optional entity ID (e.g. light.living_room)"),
+                ),
+                required = listOf("domain", "service"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "custom_mcp_call",
+            description = "Invoke the user's configured custom MCP / Webhook integration URL.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "method" to prop("string", "Method/action name"),
+                    "arguments_json" to prop("string", "JSON arguments string"),
+                ),
+                required = listOf("method"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "manage_saved_info",
+            description = "Save, list, or delete long-term personal facts/preferences ('Saved Info' memory) that persist across all chats.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "Action: add, list, delete"),
+                    "fact" to prop("string", "Preference or personal fact to remember"),
+                    "category" to prop("string", "Optional category (preference, bio, work, transit)"),
+                    "id_or_keyword" to prop("string", "ID or keyword to forget"),
+                ),
+                required = listOf("action"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "manage_gems",
+            description = "List, select/switch, create, or delete AI Personas ('Gems') such as Coding Partner, Study Coach, or Travel Planner.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "Action: list, select, create, delete"),
+                    "name" to prop("string", "Gem name or ID"),
+                    "description" to prop("string", "Short description when creating"),
+                    "instructions" to prop("string", "Persona system instructions when creating"),
+                ),
+                required = listOf("action"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "manage_scheduled_actions",
+            description = "Schedule recurring or one-shot automated AI prompts (once, hourly, daily, weekly) that run in background and notify the user.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "Action: add, list, pause, resume, delete"),
+                    "title" to prop("string", "Short title for the scheduled task"),
+                    "prompt" to prop("string", "The prompt to execute on schedule"),
+                    "cadence" to prop("string", "Frequency: once, hourly, daily, weekly"),
+                    "id_or_title" to prop("string", "Target ID or title"),
+                ),
+                required = listOf("action"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "create_canvas",
+            description = "Create or save a structured Markdown document, code file, or HTML mini-app into the user's editable Canvas workspace.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "title" to prop("string", "Document/Artifact title"),
+                    "format" to prop("string", "Format: markdown, html, code, or text"),
+                    "content" to prop("string", "Full document/code/HTML contents"),
+                ),
+                required = listOf("title", "content"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "search_past_chats",
+            description = "Search previous text and Live voice chat transcripts for past answers or topics.",
+            parametersSchema = schema(
+                properties = mapOf("query" to prop("string", "Keyword or topic to recall")),
+                required = listOf("query"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "speak_aloud",
+            description = "Read text aloud immediately using Android Text-to-Speech.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "text" to prop("string", "Text to speak aloud"),
+                    "rate" to prop("number", "Optional speech rate (0.6-2.0, default 1.0)"),
+                ),
+                required = listOf("text"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "list_app_activities",
+            description = "Inspect all activities (both exported and hidden internal activities) inside any installed Android app or system package, like Activity Launcher.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "package_or_app" to prop("string", "Package name (e.g. com.android.settings) or app name"),
+                    "filter" to prop("string", "Optional keyword filter on activity class name or label"),
+                    "include_unexported" to prop("boolean", "Include hidden/unexported activities (default true)"),
+                ),
+                required = listOf("package_or_app"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "launch_app_activity",
+            description = "Launch a specific Android Activity screen directly (exported natively, or hidden/unexported system screens via Shizuku/Root), with optional extras and URI.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "package_or_app" to prop("string", "Target package name or app name"),
+                    "activity_name" to prop("string", "Full or .short activity class name"),
+                    "extras_json" to prop("string", "Optional JSON object of extras (e.g. {\"key\":\"value\"})"),
+                    "data_uri" to prop("string", "Optional Intent data URI"),
+                    "action" to prop("string", "Optional Intent action"),
+                ),
+                required = listOf("package_or_app", "activity_name"),
+            ),
+        ),
+        ToolDeclarationSpec(
             name = "run_shell",
             description = "Execute a shell command via Shizuku or Root.",
             parametersSchema = schema(
@@ -476,6 +786,28 @@ class ToolRegistry(
                 argsSummary = redactedDetail,
                 agentMarkedRisky = agentMarkedRisky,
                 agentReason = agentRiskReason,
+            )
+        }
+
+        val km = appContext.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val isLocked = km?.isKeyguardLocked == true
+        if (isLocked && !settings.allowLockScreenSensitive && assessment.level != RiskLevel.SAFE) {
+            val lockedMsg = "Device is locked. Unlock phone or enable 'Sensitive actions on lock screen' in Settings."
+            auditLogStore.record(
+                AuditEntry(
+                    actionName = toolName,
+                    detail = redactedDetail,
+                    backend = "LockScreenGuard",
+                    riskLevel = assessment.level.name,
+                    outcome = AuditOutcome.DENIED_BY_USER,
+                    resultSummary = lockedMsg,
+                )
+            )
+            return ToolExecutionResult(
+                ok = false,
+                output = buildJsonObject { put("error", lockedMsg); put("requiresUnlock", true) },
+                displaySummary = lockedMsg,
+                usedBackend = "Policy",
             )
         }
 
@@ -613,6 +945,10 @@ class ToolRegistry(
             "web_search" -> extendedTools.webSearch(
                 query = args.str("query").orEmpty(),
             )
+            "deep_research" -> extendedTools.deepResearch(
+                topic = args.str("topic").orEmpty(),
+                focusAngles = args.str("focus_angles"),
+            )
             "read_webpage" -> extendedTools.readWebpage(
                 url = args.str("url").orEmpty(),
             )
@@ -675,6 +1011,128 @@ class ToolRegistry(
             "device_power" -> extendedTools.devicePower(
                 action = args.str("action").orEmpty(),
             )
+            "search_places" -> extendedTools.searchPlaces(
+                query = args.str("query").orEmpty(),
+            )
+            "youtube_info" -> extendedTools.youtubeInfo(
+                urlOrQuery = args.str("url_or_query").orEmpty(),
+            )
+            "news_briefing" -> extendedTools.newsBriefing(
+                topicOrQuery = args.str("topic_or_query"),
+                cryptoIds = args.str("crypto_ids"),
+                stockSymbol = args.str("stock_symbol"),
+            )
+            "dictionary_lookup" -> extendedTools.dictionaryLookup(
+                word = args.str("word").orEmpty(),
+            )
+            "calculate_and_convert" -> extendedTools.calculateAndConvert(
+                expression = args.str("expression"),
+                value = args.double("value"),
+                fromUnit = args.str("from_unit"),
+                toUnit = args.str("to_unit"),
+                fromCurrency = args.str("from_currency"),
+                toCurrency = args.str("to_currency"),
+            )
+            "random_utility" -> extendedTools.randomUtility(
+                mode = args.str("mode") ?: "coin",
+                count = args.int("count") ?: 1,
+                sides = args.int("sides") ?: 6,
+                min = args.int("min") ?: 1,
+                max = args.int("max") ?: 100,
+                choicesCsv = args.str("choices"),
+            )
+            "reply_to_notification" -> systemExtraTools.replyToNotification(
+                target = args.str("target").orEmpty(),
+                message = args.str("message").orEmpty(),
+            )
+            "dismiss_notification" -> systemExtraTools.dismissNotification(
+                target = args.str("target").orEmpty(),
+            )
+            "get_now_playing" -> systemExtraTools.getNowPlaying()
+            "search_device_photos" -> systemExtraTools.searchDevicePhotos(
+                query = args.str("query"),
+                album = args.str("album"),
+                limit = args.int("limit") ?: 15,
+            )
+            "manage_calendar" -> systemExtraTools.manageCalendarEvent(
+                action = args.str("action") ?: "update",
+                eventId = args.long("event_id"),
+                title = args.str("title"),
+                newTitle = args.str("new_title"),
+                newLocation = args.str("new_location"),
+                startEpochMs = args.long("start_epoch_ms"),
+                endEpochMs = args.long("end_epoch_ms"),
+            )
+            "phone_call_action" -> systemExtraTools.phoneCallAction(
+                action = args.str("action") ?: "end",
+            )
+            "toggle_system_setting" -> systemExtraTools.toggleSystemSetting(
+                setting = args.str("setting").orEmpty(),
+                enabled = args.bool("enabled") ?: true,
+            )
+            "open_settings" -> systemExtraTools.openSettingsPanel(
+                section = args.str("section") ?: "settings",
+            )
+            "find_my_phone" -> systemExtraTools.findMyPhone(
+                ringSeconds = args.int("seconds") ?: 5,
+            )
+            "launch_song_search" -> systemExtraTools.launchSongSearch()
+            "get_device_diagnostics" -> systemExtraTools.getDeviceDiagnostics(
+                appPackageOrName = args.str("package_name"),
+            )
+            "smart_home_control" -> systemExtraTools.smartHomeControl(
+                domain = args.str("domain") ?: "homeassistant",
+                service = args.str("service") ?: "toggle",
+                entityId = args.str("entity_id"),
+            )
+            "custom_mcp_call" -> systemExtraTools.callCustomWebhook(
+                methodName = args.str("method").orEmpty(),
+                jsonArgs = args.str("arguments_json") ?: "{}",
+            )
+            "manage_saved_info" -> extendedTools.manageSavedInfo(
+                action = args.str("action") ?: "list",
+                fact = args.str("fact"),
+                category = args.str("category"),
+                idOrKeyword = args.str("id_or_keyword"),
+            )
+            "manage_gems" -> extendedTools.manageGems(
+                action = args.str("action") ?: "list",
+                name = args.str("name"),
+                description = args.str("description"),
+                instructions = args.str("instructions"),
+            )
+            "manage_scheduled_actions" -> extendedTools.manageScheduledActions(
+                action = args.str("action") ?: "list",
+                title = args.str("title"),
+                prompt = args.str("prompt"),
+                cadence = args.str("cadence"),
+                idOrTitle = args.str("id_or_title"),
+                enabled = args.bool("enabled"),
+            )
+            "create_canvas" -> extendedTools.createCanvas(
+                title = args.str("title") ?: "Canvas Doc",
+                format = args.str("format") ?: "markdown",
+                content = args.str("content").orEmpty(),
+            )
+            "search_past_chats" -> extendedTools.searchPastChats(
+                query = args.str("query").orEmpty(),
+            )
+            "speak_aloud" -> systemExtraTools.speakAloud(
+                text = args.str("text").orEmpty(),
+                rate = args.float("rate") ?: 1.0f,
+            )
+            "list_app_activities" -> systemExtraTools.listAppActivities(
+                packageOrApp = args.str("package_or_app").orEmpty(),
+                filter = args.str("filter"),
+                includeUnexported = args.bool("include_unexported") ?: true,
+            )
+            "launch_app_activity" -> systemExtraTools.launchAppActivity(
+                packageOrApp = args.str("package_or_app").orEmpty(),
+                activityName = args.str("activity_name").orEmpty(),
+                extrasJson = args.str("extras_json"),
+                dataUri = args.str("data_uri"),
+                action = args.str("action"),
+            )
             "run_shell" -> tools.runShell(
                 command = args.str("command").orEmpty(),
                 timeoutMs = args.long("timeout_ms") ?: 15_000L,
@@ -730,5 +1188,15 @@ class ToolRegistry(
     private fun JsonObject.int(key: String): Int? = this[key]?.jsonPrimitive?.intOrNull
     private fun JsonObject.long(key: String): Long? = this[key]?.jsonPrimitive?.longOrNull
     private fun JsonObject.float(key: String): Float? = this[key]?.jsonPrimitive?.floatOrNull
+    private fun JsonObject.double(key: String): Double? = this[key]?.jsonPrimitive?.doubleOrNull
     private fun JsonObject.bool(key: String): Boolean? = this[key]?.jsonPrimitive?.booleanOrNull
+
+    fun listInstalledPackages(query: String? = null, includeSystem: Boolean = true): List<AppPackageSummary> =
+        systemExtraTools.queryInstalledPackages(query, includeSystem)
+
+    fun listActivitiesForPackage(packageOrApp: String, filter: String? = null): Pair<String?, List<AppActivityEntry>> =
+        systemExtraTools.queryPackageActivities(packageOrApp, filter, includeUnexported = true)
+
+    fun pinActivityShortcut(entry: AppActivityEntry): Boolean =
+        systemExtraTools.pinActivityShortcut(entry)
 }

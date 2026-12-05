@@ -47,6 +47,15 @@ data class AgentSettings(
     val voiceInputMode: VoiceInputMode = VoiceInputMode.HANDS_FREE,
     val voiceOutputRoute: VoiceOutputRoute = VoiceOutputRoute.AUTO,
     val busNoiseGuard: Boolean = true,
+    val interruptLiveResponses: Boolean = true,
+    val speakSpeedLabel: String = "normal",
+    val translateLanguage: String = "off",
+    val guidedVisionEnabled: Boolean = false,
+    val allowLockScreenOverlay: Boolean = false,
+    val allowLockScreenSensitive: Boolean = false,
+    val useSavedMemory: Boolean = true,
+    val homeAssistantUrl: String = "",
+    val customMcpUrl: String = "",
     val onboarded: Boolean = false,
 ) {
     companion object {

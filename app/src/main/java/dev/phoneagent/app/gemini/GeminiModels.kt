@@ -23,16 +23,18 @@ data class ChatTurnResult(
 data class ImageAttachment(
     val bytes: ByteArray,
     val mimeType: String = "image/jpeg",
+    val fileName: String = "",
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is ImageAttachment) return false
-        return mimeType == other.mimeType && bytes.contentEquals(other.bytes)
+        return mimeType == other.mimeType && fileName == other.fileName && bytes.contentEquals(other.bytes)
     }
 
     override fun hashCode(): Int {
         var result = bytes.contentHashCode()
         result = 31 * result + mimeType.hashCode()
+        result = 31 * result + fileName.hashCode()
         return result
     }
 }
@@ -41,6 +43,7 @@ data class ChatMessage(
     val role: ChatRole,
     val text: String,
     val image: ImageAttachment? = null,
+    val attachments: List<ImageAttachment> = emptyList(),
 )
 
 sealed interface LiveVoiceEvent {

@@ -12,6 +12,8 @@ serializationJson = "1.7.3"
 coroutines = "1.9.0"
 shizuku = "13.1.5"
 materialIcons = "1.7.6"
+workManager = "2.10.0"
+camerax = "1.4.1"
 junit = "4.13.2"
 
 [libraries]
@@ -39,6 +41,10 @@ kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-cor
 
 shizuku-api = { group = "dev.rikka.shizuku", name = "api", version.ref = "shizuku" }
 shizuku-provider = { group = "dev.rikka.shizuku", name = "provider", version.ref = "shizuku" }
+androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "workManager" }
+androidx-camera-core = { group = "androidx.camera", name = "camera-core", version.ref = "camerax" }
+androidx-camera-camera2 = { group = "androidx.camera", name = "camera-camera2", version.ref = "camerax" }
+androidx-camera-lifecycle = { group = "androidx.camera", name = "camera-lifecycle", version.ref = "camerax" }
 
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 

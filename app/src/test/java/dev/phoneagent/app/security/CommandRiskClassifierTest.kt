@@ -269,6 +269,27 @@ class CommandRiskClassifierTest {
             "set_battery_saver",
             "clipboard_control",
             "take_screenshot",
+            "deep_research",
+            "search_places",
+            "youtube_info",
+            "news_briefing",
+            "dictionary_lookup",
+            "calculate_and_convert",
+            "random_utility",
+            "dismiss_notification",
+            "get_now_playing",
+            "search_device_photos",
+            "open_settings",
+            "find_my_phone",
+            "launch_song_search",
+            "get_device_diagnostics",
+            "manage_saved_info",
+            "manage_gems",
+            "manage_scheduled_actions",
+            "create_canvas",
+            "search_past_chats",
+            "speak_aloud",
+            "list_app_activities",
         )
         safeNewTools.forEach { name ->
             val assessed = CommandRiskClassifier.classifyToolAction(name, "sample")
@@ -276,9 +297,16 @@ class CommandRiskClassifierTest {
             assertTrue("Expected whitelisted for $name", assessed.isWhitelisted)
         }
 
-        val appMsgTool = CommandRiskClassifier.classifyToolAction("send_app_message", "app=whatsapp")
-        assertEquals(RiskLevel.MODERATE, appMsgTool.level)
-        assertFalse(appMsgTool.isWhitelisted)
+        val modTools = listOf("send_app_message", "manage_calendar", "phone_call_action", "smart_home_control", "custom_mcp_call", "launch_app_activity")
+        modTools.forEach { name ->
+            val assessed = CommandRiskClassifier.classifyToolAction(name, "sample")
+            assertEquals("Expected MODERATE for $name", RiskLevel.MODERATE, assessed.level)
+            assertFalse(assessed.isWhitelisted)
+        }
+
+        assertEquals(RiskLevel.SAFE, CommandRiskClassifier.classifyToolAction("toggle_system_setting", "setting=nfc").level)
+        assertEquals(RiskLevel.MODERATE, CommandRiskClassifier.classifyToolAction("toggle_system_setting", "setting=location").level)
+        assertEquals(RiskLevel.HIGH, CommandRiskClassifier.classifyToolAction("reply_to_notification", "target=WhatsApp").level)
 
         val lockTool = CommandRiskClassifier.classifyToolAction("device_power", "action=lock_screen")
         assertEquals(RiskLevel.MODERATE, lockTool.level)

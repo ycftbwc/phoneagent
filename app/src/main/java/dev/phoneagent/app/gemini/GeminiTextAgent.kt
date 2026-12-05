@@ -45,6 +45,7 @@ class GeminiTextAgent(
         systemInstruction: String? = null,
         thinkingLevel: String? = "medium",
         imageAttachment: ImageAttachment? = null,
+        attachments: List<ImageAttachment> = emptyList(),
         toolDispatcher: AgentToolDispatcher? = null,
         maxSteps: Int = 10,
         onToolStart: (name: String) -> Unit = {},
@@ -67,7 +68,11 @@ class GeminiTextAgent(
                 ChatRole.ASSISTANT -> "model"
                 ChatRole.SYSTEM -> continue
             }
-            val parts = buildMessageParts(msg.text, msg.image)
+            val msgAttachments = buildList {
+                msg.image?.let { add(it) }
+                addAll(msg.attachments)
+            }
+            val parts = buildMessageParts(msg.text, msgAttachments)
             if (parts.isNotEmpty()) {
                 contents.add(
                     buildJsonObject {
@@ -78,7 +83,11 @@ class GeminiTextAgent(
             }
         }
 
-        val currentUserParts = buildMessageParts(userMessage, imageAttachment)
+        val currentAttachments = buildList {
+            imageAttachment?.let { add(it) }
+            addAll(attachments)
+        }
+        val currentUserParts = buildMessageParts(userMessage, currentAttachments)
         if (currentUserParts.isNotEmpty()) {
             contents.add(
                 buildJsonObject {
@@ -256,24 +265,30 @@ class GeminiTextAgent(
         throw GeminiApiException("Exceeded maximum tool-calling steps ($maxSteps)")
     }
 
-    private fun buildMessageParts(text: String, image: ImageAttachment?): List<JsonElement> {
+    private fun buildMessageParts(text: String, attachments: List<ImageAttachment>): List<JsonElement> {
         val parts = mutableListOf<JsonElement>()
         if (text.isNotEmpty()) {
             parts.add(buildJsonObject { put("text", text) })
         }
-        if (image != null) {
-            val encoded = Base64.getEncoder().encodeToString(image.bytes)
-            parts.add(
-                buildJsonObject {
-                    put(
-                        "inlineData",
-                        buildJsonObject {
-                            put("mimeType", image.mimeType)
-                            put("data", encoded)
-                        }
-                    )
-                }
-            )
+        for (att in attachments) {
+            if (att.mimeType.startsWith("text/") && att.bytes.size <= 180_000) {
+                val label = att.fileName.ifBlank { "attachment.txt" }
+                val textBody = att.bytes.toString(Charsets.UTF_8)
+                parts.add(buildJsonObject { put("text", "--- Attached File: $label ---\n$textBody") })
+            } else {
+                val encoded = Base64.getEncoder().encodeToString(att.bytes)
+                parts.add(
+                    buildJsonObject {
+                        put(
+                            "inlineData",
+                            buildJsonObject {
+                                put("mimeType", att.mimeType)
+                                put("data", encoded)
+                            }
+                        )
+                    }
+                )
+            }
         }
         return parts
     }

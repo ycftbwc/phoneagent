@@ -6,8 +6,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.phoneagent.app.PhoneAgentApplication
 import dev.phoneagent.app.data.AgentSettings
+import dev.phoneagent.app.data.AssistantMemorySnapshot
 import dev.phoneagent.app.data.AuditEntry
+import dev.phoneagent.app.data.CanvasDocItem
+import dev.phoneagent.app.data.ChatSessionRecord
 import dev.phoneagent.app.data.PrivilegePreference
+import dev.phoneagent.app.data.SavedChatMessage
+import dev.phoneagent.app.data.SavedToolTrace
 import dev.phoneagent.app.data.SecurityMode
 import dev.phoneagent.app.data.VoiceInputMode
 import dev.phoneagent.app.data.VoiceOutputRoute
@@ -21,9 +26,15 @@ import dev.phoneagent.app.security.ConfirmationDecision
 import dev.phoneagent.app.security.ConfirmationRequest
 import dev.phoneagent.app.security.SecretRedactor
 import dev.phoneagent.app.service.PhoneAgentNotificationListener
+import dev.phoneagent.app.service.ScheduledActionScheduler
+import dev.phoneagent.app.tools.AppActivityEntry
+import dev.phoneagent.app.tools.AppPackageSummary
 import dev.phoneagent.app.tools.PermissionPromptRequest
 import dev.phoneagent.app.tools.PermissionStatusSummary
+import dev.phoneagent.app.tools.ToolCallInput
 import dev.phoneagent.app.voice.VoiceUiState
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,6 +56,7 @@ data class AssistantUiState(
     val activeToolName: String? = null,
     val keyTestResult: String? = null,
     val isTestingKey: Boolean = false,
+    val pendingSharedText: String? = null,
 )
 
 class PhoneAgentViewModel(application: Application) : AndroidViewModel(application) {
@@ -59,9 +71,16 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
         container.permissionBroker.pendingPrompts
     val auditEntries: StateFlow<List<AuditEntry>> = container.auditLogStore.entries
     val voiceState: StateFlow<VoiceUiState> = container.voiceController.state
+    val memorySnapshot: StateFlow<AssistantMemorySnapshot> = container.memoryStore.state
+    val chatSessions: StateFlow<List<ChatSessionRecord>> = container.chatHistoryStore.sessions
+    val activeSessionId: StateFlow<String?> = container.chatHistoryStore.activeSessionId
+    val speakingMessageId: StateFlow<String?> = container.readAloudManager.speakingMessageId
 
     private val _uiState = MutableStateFlow(AssistantUiState())
     val uiState: StateFlow<AssistantUiState> = _uiState.asStateFlow()
+
+    private val _activeCanvasDoc = MutableStateFlow<CanvasDocItem?>(null)
+    val activeCanvasDoc: StateFlow<CanvasDocItem?> = _activeCanvasDoc.asStateFlow()
 
     private val _permissionSummary = MutableStateFlow(container.permissionBroker.inspectStatusSummary())
     val permissionSummary: StateFlow<PermissionStatusSummary> = _permissionSummary.asStateFlow()
@@ -74,6 +93,58 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
     init {
         refreshPrivileges(probeRoot = false)
         refreshPermissionSummary()
+        loadActiveSessionMessages()
+    }
+
+    private fun loadActiveSessionMessages() {
+        val active = container.chatHistoryStore.activeSession() ?: return
+        val restored = active.messages.map { saved ->
+            UiChatItem(
+                id = nextMsgId++,
+                role = saved.role,
+                text = saved.text,
+                toolTraces = saved.traces.map { it.toTraceItem() },
+                modelUsed = saved.modelUsed,
+            )
+        }
+        _uiState.update { it.copy(messages = restored) }
+    }
+
+    fun reloadActiveSessionFromStore() {
+        loadActiveSessionMessages()
+    }
+
+    fun createNewChatSession() {
+        container.chatHistoryStore.createNewSession()
+        _uiState.update { it.copy(messages = emptyList()) }
+    }
+
+    fun selectChatSession(sessionId: String) {
+        container.chatHistoryStore.selectSession(sessionId)
+        loadActiveSessionMessages()
+    }
+
+    fun deleteChatSession(sessionId: String) {
+        container.chatHistoryStore.deleteSession(sessionId)
+        val active = container.chatHistoryStore.activeSession()
+        if (active == null) {
+            _uiState.update { it.copy(messages = emptyList()) }
+        } else {
+            loadActiveSessionMessages()
+        }
+    }
+
+    private fun persistMessages(items: List<UiChatItem>) {
+        val saved = items.filterNot { it.isError }.map { item ->
+            SavedChatMessage(
+                id = item.id.toString(),
+                role = item.role,
+                text = item.text,
+                modelUsed = item.modelUsed,
+                traces = item.toolTraces.map { SavedToolTrace.fromTraceItem(it) },
+            )
+        }
+        container.chatHistoryStore.saveActiveMessages(saved, source = "chat")
     }
 
     fun refreshPermissionSummary() {
@@ -181,8 +252,18 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { it.copy(keyTestResult = "API key cleared.") }
     }
 
-    fun sendMessage(text: String, imageBytes: ByteArray? = null) {
-        val trimmed = text.trim().ifBlank { if (imageBytes != null) "What is in this image?" else "" }
+    fun stageSharedPrompt(text: String) {
+        _uiState.update { it.copy(pendingSharedText = text) }
+    }
+
+    fun consumeSharedPrompt() {
+        _uiState.update { it.copy(pendingSharedText = null) }
+    }
+
+    fun sendMessage(text: String, attachments: List<ImageAttachment> = emptyList()) {
+        val trimmed = text.trim().ifBlank {
+            if (attachments.isNotEmpty()) "Analyze these attached file(s)/image(s) and help me." else ""
+        }
         if (trimmed.isEmpty() || _uiState.value.isBusy) return
         val apiKey = container.settingsRepository.getApiKey().orEmpty()
         if (apiKey.isBlank()) {
@@ -199,21 +280,29 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
 
-        val attachment = imageBytes?.let { ImageAttachment(it, "image/jpeg") }
-        val userLabel = if (attachment != null) "[Photo attached]\n$trimmed" else trimmed
-        val userItem = UiChatItem(id = nextMsgId++, role = ChatRole.USER, text = userLabel)
+        val attachmentHeader = if (attachments.isNotEmpty()) {
+            val labels = attachments.joinToString(", ") { att ->
+                att.fileName.ifBlank { att.mimeType }
+            }
+            "[Attached: $labels]\n"
+        } else {
+            ""
+        }
+        val userItem = UiChatItem(id = nextMsgId++, role = ChatRole.USER, text = "$attachmentHeader$trimmed")
         val historySnapshot = _uiState.value.messages
             .filter { !it.isError }
             .takeLast(20)
             .map { ChatMessage(role = it.role, text = it.text) }
 
+        val updatedWithUser = _uiState.value.messages + userItem
         _uiState.update {
             it.copy(
-                messages = it.messages + userItem,
+                messages = updatedWithUser,
                 isBusy = true,
                 activeToolName = null,
             )
         }
+        persistMessages(updatedWithUser)
 
         viewModelScope.launch {
             val activeSettings = settings.value
@@ -230,7 +319,7 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
                     history = historySnapshot,
                     systemInstruction = systemInstruction,
                     thinkingLevel = activeSettings.textThinkingLevel,
-                    imageAttachment = attachment,
+                    attachments = attachments,
                     toolDispatcher = container.toolRegistry,
                     onToolStart = { toolName ->
                         _uiState.update { it.copy(activeToolName = toolName) }
@@ -240,19 +329,21 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
                     },
                 )
                 val safeText = SecretRedactor.redact(result.text.ifBlank { "Done." })
+                val nextMessages = _uiState.value.messages + UiChatItem(
+                    id = nextMsgId++,
+                    role = ChatRole.ASSISTANT,
+                    text = safeText,
+                    toolTraces = result.toolTraces,
+                    modelUsed = result.modelUsed,
+                )
                 _uiState.update {
                     it.copy(
                         isBusy = false,
                         activeToolName = null,
-                        messages = it.messages + UiChatItem(
-                            id = nextMsgId++,
-                            role = ChatRole.ASSISTANT,
-                            text = safeText,
-                            toolTraces = result.toolTraces,
-                            modelUsed = result.modelUsed,
-                        ),
+                        messages = nextMessages,
                     )
                 }
+                persistMessages(nextMessages)
             } catch (t: Throwable) {
                 val safeErr = SecretRedactor.redact(t.message ?: t.javaClass.simpleName)
                 _uiState.update {
@@ -273,6 +364,135 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
 
     fun clearChat() {
         _uiState.update { it.copy(messages = emptyList()) }
+        persistMessages(emptyList())
+    }
+
+    fun toggleSpeakMessage(messageId: String, text: String) {
+        container.readAloudManager.speak(messageId, text)
+    }
+
+    fun stopSpeaking() {
+        container.readAloudManager.stop()
+    }
+
+    // --- Canvas Workspace Actions ---
+
+    fun openCanvasForText(title: String, content: String, format: String = "markdown") {
+        val doc = container.memoryStore.saveCanvasDoc(title, format, content)
+        _activeCanvasDoc.value = doc
+    }
+
+    fun openCanvasDoc(doc: CanvasDocItem) {
+        _activeCanvasDoc.value = doc
+    }
+
+    fun saveCanvasEdits(docId: String, title: String, format: String, content: String) {
+        val updated = container.memoryStore.saveCanvasDoc(title, format, content, id = docId)
+        _activeCanvasDoc.value = updated
+    }
+
+    fun closeCanvas() {
+        _activeCanvasDoc.value = null
+    }
+
+    fun deleteCanvasDoc(docId: String) {
+        container.memoryStore.deleteCanvasDoc(docId)
+        if (_activeCanvasDoc.value?.id == docId) {
+            _activeCanvasDoc.value = null
+        }
+    }
+
+    // --- Hub Memory / Gems / Routines / Scheduled Actions ---
+
+    fun addNote(title: String, content: String, listName: String = "general") {
+        container.memoryStore.addOrUpdateNote(title, content, listName)
+    }
+
+    fun deleteNote(id: String) {
+        container.memoryStore.deleteNote(id)
+    }
+
+    fun completeReminder(id: String) {
+        container.memoryStore.completeReminder(id)
+    }
+
+    fun deleteReminder(id: String) {
+        container.memoryStore.deleteReminder(id)
+    }
+
+    fun addSavedMemory(fact: String, category: String = "preference") {
+        container.memoryStore.addSavedMemory(fact, category)
+    }
+
+    fun deleteSavedMemory(id: String) {
+        container.memoryStore.deleteSavedMemory(id)
+    }
+
+    fun selectGem(idOrName: String) {
+        container.memoryStore.selectActiveGem(idOrName)
+    }
+
+    fun createGem(name: String, description: String, instructions: String) {
+        container.memoryStore.saveCustomGem(name, description, instructions)
+    }
+
+    fun deleteGem(id: String) {
+        container.memoryStore.deleteGem(id)
+    }
+
+    fun addScheduledAction(title: String, prompt: String, cadence: String) {
+        container.memoryStore.saveScheduledAction(title, prompt, cadence)
+    }
+
+    fun toggleScheduledAction(id: String) {
+        container.memoryStore.toggleScheduledAction(id)
+    }
+
+    fun runScheduledActionNow(id: String) {
+        ScheduledActionScheduler.runNow(getApplication(), id)
+    }
+
+    fun deleteScheduledAction(id: String) {
+        container.memoryStore.deleteScheduledAction(id)
+    }
+
+    fun deleteRoutine(id: String) {
+        container.memoryStore.deleteRoutine(id)
+    }
+
+    fun addRoutine(name: String, instructions: String) {
+        container.memoryStore.saveRoutine(name, instructions)
+    }
+
+    // --- Activity Launcher UI Helpers ---
+
+    fun listInstalledPackages(query: String? = null, includeSystem: Boolean = true): List<AppPackageSummary> =
+        container.toolRegistry.listInstalledPackages(query, includeSystem)
+
+    fun listActivitiesForPackage(packageOrApp: String, filter: String? = null): List<AppActivityEntry> =
+        container.toolRegistry.listActivitiesForPackage(packageOrApp, filter).second
+
+    fun pinActivityShortcut(entry: AppActivityEntry): Boolean =
+        container.toolRegistry.pinActivityShortcut(entry)
+
+    fun launchActivityEntry(
+        entry: AppActivityEntry,
+        extrasJson: String? = null,
+        onResult: (Boolean, String) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val res = container.toolRegistry.executeTool(
+                ToolCallInput(
+                    name = "launch_app_activity",
+                    args = buildJsonObject {
+                        put("package_or_app", entry.packageName)
+                        put("activity_name", entry.className)
+                        if (!extrasJson.isNullOrBlank()) put("extras_json", extrasJson)
+                    },
+                )
+            )
+            onResult(res.ok, res.displaySummary)
+        }
     }
 
     fun resolveConfirmation(requestId: String, decision: ConfirmationDecision) {
@@ -283,12 +503,15 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
         container.permissionBroker.resolve(requestId, granted)
     }
 
+    // --- Voice Live & Vision ---
+
     fun startVoice() {
         container.voiceController.startSession()
     }
 
     fun stopVoice() {
         container.voiceController.stopSession()
+        loadActiveSessionMessages()
     }
 
     fun toggleVoiceMute() {
@@ -324,6 +547,24 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
     fun sendVoiceCameraFrame(jpegBytes: ByteArray) {
         container.voiceController.sendCameraSnap(jpegBytes)
     }
+
+    fun sendVoiceCameraStreamFrame(jpegBytes: ByteArray) {
+        container.voiceController.sendCameraStreamFrame(jpegBytes)
+    }
+
+    fun setVoiceCameraStreaming(active: Boolean, useFrontCamera: Boolean) {
+        container.voiceController.setCameraStreaming(active, useFrontCamera)
+    }
+
+    fun toggleGuidedVision() {
+        container.voiceController.toggleGuidedVision()
+    }
+
+    fun interruptLiveOutput() {
+        container.voiceController.interruptLiveOutput()
+    }
+
+    // --- Settings Updates ---
 
     fun updateSecurityMode(mode: SecurityMode) {
         viewModelScope.launch {
@@ -369,6 +610,10 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
         inputMode: VoiceInputMode,
         outputRoute: VoiceOutputRoute,
         busNoiseGuard: Boolean,
+        interruptLiveResponses: Boolean = settings.value.interruptLiveResponses,
+        speakSpeedLabel: String = settings.value.speakSpeedLabel,
+        translateLanguage: String = settings.value.translateLanguage,
+        guidedVisionEnabled: Boolean = settings.value.guidedVisionEnabled,
     ) {
         viewModelScope.launch {
             container.settingsRepository.update {
@@ -376,12 +621,56 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
                     voiceInputMode = inputMode,
                     voiceOutputRoute = outputRoute,
                     busNoiseGuard = busNoiseGuard,
+                    interruptLiveResponses = interruptLiveResponses,
+                    speakSpeedLabel = speakSpeedLabel,
+                    translateLanguage = translateLanguage,
+                    guidedVisionEnabled = guidedVisionEnabled,
                 )
                 container.voiceController.syncAudioOptions(updated)
                 updated
             }
         }
     }
+
+    fun updateLockScreenAndMemory(
+        allowLockScreenOverlay: Boolean,
+        allowLockScreenSensitive: Boolean,
+        useSavedMemory: Boolean,
+    ) {
+        viewModelScope.launch {
+            container.settingsRepository.update {
+                it.copy(
+                    allowLockScreenOverlay = allowLockScreenOverlay,
+                    allowLockScreenSensitive = allowLockScreenSensitive,
+                    useSavedMemory = useSavedMemory,
+                )
+            }
+        }
+    }
+
+    fun updateSmartHomeAndMcp(
+        homeAssistantUrl: String,
+        homeAssistantToken: String,
+        customMcpUrl: String,
+        customMcpToken: String,
+    ) {
+        viewModelScope.launch {
+            container.settingsRepository.update {
+                it.copy(
+                    homeAssistantUrl = homeAssistantUrl.trim(),
+                    customMcpUrl = customMcpUrl.trim(),
+                )
+            }
+            if (homeAssistantToken.isNotBlank()) {
+                container.settingsRepository.setHomeAssistantToken(homeAssistantToken.trim())
+            }
+            if (customMcpToken.isNotBlank()) {
+                container.settingsRepository.setCustomMcpToken(customMcpToken.trim())
+            }
+        }
+    }
+
+    fun hasHomeAssistantToken(): Boolean = container.settingsRepository.hasHomeAssistantToken()
 
     fun clearSessionApprovals() {
         container.confirmationGate.clearSessionApprovals()
@@ -394,17 +683,25 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
     private fun buildTextSystemInstruction(
         deviceSummary: String,
         settings: AgentSettings,
-    ): String = """
-        You are PhoneAgent, an integrated on-device Android assistant with Shizuku/root shell capabilities and native Android assistant tools.
-        The user may be commuting (on a bus, metro, or walking), so keep answers concise, scannable, and action-oriented.
-        Prefer dedicated native/assistant tools (volume_control, set_ringer_mode, media_control, play_media, set_brightness, set_dnd, set_flashlight, set_battery_saver, set_alarm, set_timer, manage_clock, list_apps, launch_app, open_url, navigate_to, search_contacts, query_calendar, add_calendar_event, manage_notes, manage_reminders, manage_routines, place_call, send_sms, send_app_message, read_notifications, web_search, read_webpage, get_weather, get_location, clipboard_control, open_camera, take_screenshot, see_screen, get_screen_ui, ui_interact, toggle_connectivity, get_device_status, device_power) before falling back to run_shell.
-        When a user invokes a routine (e.g. "Good morning", "Commute Mode", "Quiet Transit"), call manage_routines(action="run", name=...) and immediately carry out the returned steps.
-        When using run_shell:
-        - Prefer read-only whitelisted commands for inspection (dumpsys, getprop, pm list, settings get, ip addr, df, free, ps, logcat -d).
-        - Current security mode: ${settings.securityMode.name}.
-        - In AUTO_AGENT mode, set agentMarkedRisky=true and provide agentRiskReason whenever a command mutates system settings, uninstalls/kills apps, modifies files, or disrupts connectivity.
-        - Never print secrets, passwords, or API keys.
-
-        $deviceSummary
-    """.trimIndent()
+    ): String = buildString {
+        appendLine("You are PhoneAgent, a complete on-device Android AI assistant with Shizuku/root shell capabilities and native Android assistant tools.")
+        val activeGem = container.memoryStore.activeGem()
+        if (activeGem.instructions.isNotBlank()) {
+            appendLine("Active Persona (${activeGem.name}): ${activeGem.instructions}")
+        }
+        val memoryBlock = if (settings.useSavedMemory) container.memoryStore.savedMemoryPromptBlock() else ""
+        if (memoryBlock.isNotBlank()) {
+            appendLine(memoryBlock)
+        }
+        if (!settings.translateLanguage.equals("off", ignoreCase = true) && settings.translateLanguage.isNotBlank()) {
+            appendLine("Translation Preference: Respond in or translate as requested for ${settings.translateLanguage}.")
+        }
+        appendLine("The user may be commuting (on a bus, metro, or walking), so keep answers concise, scannable, and action-oriented.")
+        appendLine("Use dedicated free tools before run_shell: web_search, deep_research, read_webpage, get_weather, get_location, search_places, youtube_info, news_briefing, dictionary_lookup, calculate_and_convert, random_utility, volume_control, set_ringer_mode, media_control, play_media, get_now_playing, launch_song_search, set_brightness, set_dnd, set_flashlight, set_battery_saver, set_alarm, set_timer, manage_clock, list_apps, launch_app, list_app_activities, launch_app_activity, open_url, navigate_to, search_contacts, query_calendar, add_calendar_event, manage_calendar, manage_notes, manage_reminders, manage_routines, manage_saved_info, manage_gems, manage_scheduled_actions, create_canvas, search_past_chats, place_call, phone_call_action, send_sms, send_app_message, read_notifications, reply_to_notification, dismiss_notification, search_device_photos, clipboard_control, open_camera, take_screenshot, see_screen, get_screen_ui, ui_interact, toggle_connectivity, toggle_system_setting, open_settings, find_my_phone, get_device_diagnostics, smart_home_control, custom_mcp_call, speak_aloud, device_power.")
+        appendLine("When creating long reports, HTML mini-apps, slide outlines, or code files, consider saving them to Canvas via create_canvas so the user can edit, preview, and export them.")
+        appendLine("When a user invokes a routine (e.g. 'Good morning', 'Commute Mode', 'Quiet Transit'), call manage_routines(action=\"run\", name=...) and execute its steps.")
+        appendLine("When using run_shell: prefer read-only whitelisted commands; current security mode: ${settings.securityMode.name}; set agentMarkedRisky=true in AUTO_AGENT mode for mutating commands; never print secrets or keys.")
+        appendLine()
+        append(deviceSummary)
+    }
 }

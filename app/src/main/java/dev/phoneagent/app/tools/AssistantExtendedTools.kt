@@ -19,6 +19,7 @@ import android.provider.MediaStore
 import android.provider.Settings
 import dev.phoneagent.app.data.AgentSettings
 import dev.phoneagent.app.data.AssistantMemoryStore
+import dev.phoneagent.app.data.ChatHistoryStore
 import dev.phoneagent.app.privilege.CommandExecutor
 import dev.phoneagent.app.privilege.PrivilegeBackend
 import dev.phoneagent.app.security.SecretRedactor
@@ -40,10 +41,353 @@ class AssistantExtendedTools(
     private val webToolsHelper: WebToolsHelper,
     private val screenCaptureManager: ScreenCaptureManager?,
     private val settingsProvider: () -> AgentSettings,
+    private val chatHistoryStore: ChatHistoryStore? = null,
 ) {
     suspend fun webSearch(query: String): ToolExecutionResult = webToolsHelper.webSearch(query)
 
+    suspend fun deepResearch(topic: String, focusAngles: String? = null): ToolExecutionResult {
+        val angles = focusAngles?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+        return webToolsHelper.deepResearch(topic, angles)
+    }
+
     suspend fun readWebpage(url: String): ToolExecutionResult = webToolsHelper.readWebpage(url)
+
+    suspend fun searchPlaces(query: String): ToolExecutionResult {
+        val coords = resolveLastLocation()
+        return webToolsHelper.searchPlaces(query, lat = coords?.first, lon = coords?.second)
+    }
+
+    suspend fun youtubeInfo(urlOrQuery: String): ToolExecutionResult = webToolsHelper.youtubeInfo(urlOrQuery)
+
+    suspend fun newsBriefing(
+        topicOrQuery: String? = null,
+        cryptoIds: String? = null,
+        stockSymbol: String? = null,
+    ): ToolExecutionResult = webToolsHelper.newsBriefing(topicOrQuery, cryptoIds, stockSymbol)
+
+    suspend fun dictionaryLookup(word: String): ToolExecutionResult = webToolsHelper.dictionaryLookup(word)
+
+    suspend fun calculateAndConvert(
+        expression: String? = null,
+        value: Double? = null,
+        fromUnit: String? = null,
+        toUnit: String? = null,
+        fromCurrency: String? = null,
+        toCurrency: String? = null,
+    ): ToolExecutionResult {
+        if (!expression.isNullOrBlank()) {
+            return LocalUtilitiesHelper.evaluateMath(expression).fold(
+                onSuccess = { res ->
+                    ToolExecutionResult(
+                        ok = true,
+                        output = buildJsonObject {
+                            put("expression", expression)
+                            put("result", res)
+                        },
+                        displaySummary = "$expression = $res",
+                        usedBackend = "Calculator",
+                    )
+                },
+                onFailure = { err -> baseTools.failureResult(err.message ?: "Math evaluation error") },
+            )
+        }
+        val numeric = value ?: 1.0
+        if (!fromCurrency.isNullOrBlank() && !toCurrency.isNullOrBlank()) {
+            return webToolsHelper.convertCurrency(numeric, fromCurrency, toCurrency)
+        }
+        if (!fromUnit.isNullOrBlank() && !toUnit.isNullOrBlank()) {
+            return LocalUtilitiesHelper.convertUnit(numeric, fromUnit, toUnit).fold(
+                onSuccess = { res ->
+                    ToolExecutionResult(
+                        ok = true,
+                        output = buildJsonObject {
+                            put("value", numeric)
+                            put("from", fromUnit)
+                            put("to", toUnit)
+                            put("result", res)
+                        },
+                        displaySummary = "$numeric $fromUnit = ${String.format(Locale.US, "%.4f", res)} $toUnit",
+                        usedBackend = "UnitConverter",
+                    )
+                },
+                onFailure = { err -> baseTools.failureResult(err.message ?: "Unit conversion error") },
+            )
+        }
+        return baseTools.failureResult("Provide a math expression, unit pair, or currency pair.")
+    }
+
+    fun randomUtility(
+        mode: String,
+        count: Int = 1,
+        sides: Int = 6,
+        min: Int = 1,
+        max: Int = 100,
+        choicesCsv: String? = null,
+    ): ToolExecutionResult {
+        val choices = choicesCsv?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+        return LocalUtilitiesHelper.randomUtility(mode, count, sides, min, max, choices)
+    }
+
+    fun manageSavedInfo(action: String, fact: String? = null, category: String? = null, idOrKeyword: String? = null): ToolExecutionResult {
+        return when (action.trim().lowercase()) {
+            "add", "save", "remember" -> {
+                val clean = fact?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: return baseTools.failureResult("Specify fact or preference to remember")
+                val saved = memoryStore.addSavedMemory(clean, category ?: "preference")
+                ToolExecutionResult(
+                    ok = true,
+                    output = buildJsonObject {
+                        put("id", saved.id)
+                        put("fact", saved.fact)
+                        put("category", saved.category)
+                    },
+                    displaySummary = "Remembered: ${saved.fact}",
+                    usedBackend = "MemoryStore",
+                )
+            }
+
+            "list", "get" -> {
+                val items = memoryStore.listSavedMemories()
+                ToolExecutionResult(
+                    ok = true,
+                    output = buildJsonObject {
+                        put("count", items.size)
+                        put("memories", buildJsonArray {
+                            items.forEach { m ->
+                                add(buildJsonObject {
+                                    put("id", m.id)
+                                    put("category", m.category)
+                                    put("fact", m.fact)
+                                })
+                            }
+                        })
+                    },
+                    displaySummary = "${items.size} saved memory item(s)",
+                    usedBackend = "MemoryStore",
+                )
+            }
+
+            "delete", "forget", "remove" -> {
+                val needle = idOrKeyword ?: fact.orEmpty()
+                if (memoryStore.deleteSavedMemory(needle)) {
+                    ToolExecutionResult(
+                        ok = true,
+                        output = buildJsonObject { put("removed", needle) },
+                        displaySummary = "Forgot '$needle'",
+                        usedBackend = "MemoryStore",
+                    )
+                } else {
+                    baseTools.failureResult("No saved memory matched '$needle'")
+                }
+            }
+
+            else -> baseTools.failureResult("Unsupported saved info action: $action (add, list, delete)")
+        }
+    }
+
+    fun manageGems(action: String, name: String? = null, description: String? = null, instructions: String? = null): ToolExecutionResult {
+        return when (action.trim().lowercase()) {
+            "list" -> {
+                val gems = memoryStore.listGems()
+                val activeId = memoryStore.activeGem().id
+                ToolExecutionResult(
+                    ok = true,
+                    output = buildJsonObject {
+                        put("activeGemId", activeId)
+                        put("gems", buildJsonArray {
+                            gems.forEach { g ->
+                                add(buildJsonObject {
+                                    put("id", g.id)
+                                    put("name", g.name)
+                                    put("description", g.description)
+                                    put("active", g.id == activeId)
+                                    put("builtIn", g.builtIn)
+                                })
+                            }
+                        })
+                    },
+                    displaySummary = "${gems.size} Gem persona(s) available",
+                    usedBackend = "MemoryStore",
+                )
+            }
+
+            "select", "activate", "use" -> {
+                val target = name?.trim().orEmpty()
+                val gem = memoryStore.selectActiveGem(target)
+                    ?: return baseTools.failureResult("Gem not found: $target")
+                ToolExecutionResult(
+                    ok = true,
+                    output = buildJsonObject {
+                        put("activeGemId", gem.id)
+                        put("name", gem.name)
+                        put("instructions", gem.instructions)
+                    },
+                    displaySummary = "Activated Gem: ${gem.name}",
+                    usedBackend = "MemoryStore",
+                )
+            }
+
+            "create", "save" -> {
+                val gName = name?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: return baseTools.failureResult("Gem name required")
+                val gInst = instructions?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: return baseTools.failureResult("Gem instructions required")
+                val gem = memoryStore.saveCustomGem(gName, description ?: "", gInst)
+                ToolExecutionResult(
+                    ok = true,
+                    output = buildJsonObject {
+                        put("id", gem.id)
+                        put("name", gem.name)
+                    },
+                    displaySummary = "Created & activated Gem '${gem.name}'",
+                    usedBackend = "MemoryStore",
+                )
+            }
+
+            "delete", "remove" -> {
+                val target = name?.trim().orEmpty()
+                if (memoryStore.deleteGem(target)) {
+                    ToolExecutionResult(
+                        ok = true,
+                        output = buildJsonObject { put("deleted", target) },
+                        displaySummary = "Deleted custom Gem '$target'",
+                        usedBackend = "MemoryStore",
+                    )
+                } else {
+                    baseTools.failureResult("Custom Gem not found (built-in Gems cannot be deleted)")
+                }
+            }
+
+            else -> baseTools.failureResult("Unsupported Gem action: $action (list, select, create, delete)")
+        }
+    }
+
+    fun manageScheduledActions(
+        action: String,
+        title: String? = null,
+        prompt: String? = null,
+        cadence: String? = null,
+        idOrTitle: String? = null,
+        enabled: Boolean? = null,
+    ): ToolExecutionResult {
+        return when (action.trim().lowercase()) {
+            "add", "create", "schedule" -> {
+                val p = prompt?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: return baseTools.failureResult("Prompt for scheduled action is required")
+                val item = memoryStore.saveScheduledAction(title ?: p.take(36), p, cadence ?: "daily")
+                ToolExecutionResult(
+                    ok = true,
+                    output = buildJsonObject {
+                        put("id", item.id)
+                        put("title", item.title)
+                        put("cadence", item.cadence)
+                        put("enabled", item.enabled)
+                    },
+                    displaySummary = "Scheduled '${item.title}' (${item.cadence})",
+                    usedBackend = "WorkManager",
+                )
+            }
+
+            "list" -> {
+                val items = memoryStore.listScheduledActions()
+                ToolExecutionResult(
+                    ok = true,
+                    output = buildJsonObject {
+                        put("count", items.size)
+                        put("scheduledActions", buildJsonArray {
+                            items.forEach { a ->
+                                add(buildJsonObject {
+                                    put("id", a.id)
+                                    put("title", a.title)
+                                    put("cadence", a.cadence)
+                                    put("enabled", a.enabled)
+                                    put("prompt", a.prompt)
+                                    a.lastResultSummary?.let { put("lastResult", it) }
+                                })
+                            }
+                        })
+                    },
+                    displaySummary = "${items.size} scheduled AI action(s)",
+                    usedBackend = "MemoryStore",
+                )
+            }
+
+            "pause", "resume", "toggle" -> {
+                val target = idOrTitle ?: title.orEmpty()
+                val desired = when (action.trim().lowercase()) {
+                    "pause" -> false
+                    "resume" -> true
+                    else -> enabled
+                }
+                val toggled = memoryStore.toggleScheduledAction(target, desired)
+                    ?: return baseTools.failureResult("Scheduled action not found: $target")
+                ToolExecutionResult(
+                    ok = true,
+                    output = buildJsonObject {
+                        put("id", toggled.id)
+                        put("enabled", toggled.enabled)
+                    },
+                    displaySummary = "${toggled.title}: ${if (toggled.enabled) "Active" else "Paused"}",
+                    usedBackend = "WorkManager",
+                )
+            }
+
+            "delete", "remove" -> {
+                val target = idOrTitle ?: title.orEmpty()
+                if (memoryStore.deleteScheduledAction(target)) {
+                    ToolExecutionResult(
+                        ok = true,
+                        output = buildJsonObject { put("deleted", target) },
+                        displaySummary = "Deleted scheduled action '$target'",
+                        usedBackend = "WorkManager",
+                    )
+                } else {
+                    baseTools.failureResult("Scheduled action not found: $target")
+                }
+            }
+
+            else -> baseTools.failureResult("Unsupported schedule action: $action (add, list, pause, resume, delete)")
+        }
+    }
+
+    fun createCanvas(title: String, format: String, content: String): ToolExecutionResult {
+        val doc = memoryStore.saveCanvasDoc(title, format, content)
+        return ToolExecutionResult(
+            ok = true,
+            output = buildJsonObject {
+                put("id", doc.id)
+                put("title", doc.title)
+                put("format", doc.format)
+                put("chars", doc.content.length)
+            },
+            displaySummary = "Saved to Canvas: '${doc.title}' (${doc.format})",
+            usedBackend = "Canvas",
+        )
+    }
+
+    fun searchPastChats(query: String): ToolExecutionResult {
+        val store = chatHistoryStore ?: return baseTools.failureResult("Chat history unavailable")
+        val hits = store.searchChats(query)
+        return ToolExecutionResult(
+            ok = true,
+            output = buildJsonObject {
+                put("query", query)
+                put("count", hits.size)
+                put("matches", buildJsonArray {
+                    hits.forEach { (sess, msg) ->
+                        add(buildJsonObject {
+                            put("sessionTitle", sess.title)
+                            put("source", sess.source)
+                            put("role", msg.role.name)
+                            put("excerpt", SecretRedactor.redact(msg.text.take(400)))
+                        })
+                    }
+                })
+            },
+            displaySummary = "Found ${hits.size} past chat match(es) for '$query'",
+            usedBackend = "ChatHistory",
+        )
+    }
 
     suspend fun getWeather(location: String? = null): ToolExecutionResult {
         val cleanLoc = location?.trim()?.takeIf { it.isNotEmpty() }

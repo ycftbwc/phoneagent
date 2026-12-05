@@ -3,8 +3,11 @@ package dev.phoneagent.app
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -23,6 +26,7 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Mic
@@ -35,6 +39,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -52,12 +57,16 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
+import dev.phoneagent.app.gemini.ImageAttachment
 import dev.phoneagent.app.tools.PermissionPromptRequest
+import dev.phoneagent.app.tools.ScreenBitmapUtils
 import dev.phoneagent.app.tools.SpecialPermissionKind
 import dev.phoneagent.app.ui.PhoneAgentViewModel
 import dev.phoneagent.app.ui.screens.AssistantScreen
 import dev.phoneagent.app.ui.screens.AuditScreen
+import dev.phoneagent.app.ui.screens.CanvasModal
 import dev.phoneagent.app.ui.screens.ConfirmationModal
+import dev.phoneagent.app.ui.screens.HubScreen
 import dev.phoneagent.app.ui.screens.OnboardingScreen
 import dev.phoneagent.app.ui.screens.PermissionPromptModal
 import dev.phoneagent.app.ui.screens.SettingsScreen
@@ -72,26 +81,43 @@ import dev.phoneagent.app.ui.theme.TextSecondary
 private enum class AgentTab(val label: String, val icon: ImageVector) {
     CHAT("Chat", Icons.Rounded.ChatBubbleOutline),
     VOICE("Voice", Icons.Rounded.Mic),
+    HUB("Hub", Icons.Rounded.AutoAwesome),
     AUDIT("Audit", Icons.Rounded.History),
     SETTINGS("Settings", Icons.Rounded.Settings),
 }
 
 class MainActivity : ComponentActivity() {
+    private val latestIntent = mutableStateOf<Intent?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val launchedFromAssist = intent?.action == Intent.ACTION_ASSIST
+        latestIntent.value = intent
+        val launchedFromAssist = intent?.action == Intent.ACTION_ASSIST ||
+            intent?.getBooleanExtra(OverlayActivity.EXTRA_START_VOICE, false) == true
         setContent {
             PhoneAgentTheme {
-                PhoneAgentRoot(startOnVoice = launchedFromAssist)
+                PhoneAgentRoot(
+                    startOnVoice = launchedFromAssist,
+                    incomingIntent = latestIntent.value,
+                    onConsumeIncomingIntent = { latestIntent.value = null },
+                )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        latestIntent.value = intent
     }
 }
 
 @Composable
 private fun PhoneAgentRoot(
     startOnVoice: Boolean,
+    incomingIntent: Intent?,
+    onConsumeIncomingIntent: () -> Unit,
     viewModel: PhoneAgentViewModel = viewModel(),
 ) {
     val context = LocalContext.current
@@ -105,6 +131,11 @@ private fun PhoneAgentRoot(
     val pendingPermissions by viewModel.pendingPermissions.collectAsStateWithLifecycle()
     val permissionSummary by viewModel.permissionSummary.collectAsStateWithLifecycle()
     val permissionStatusNote by viewModel.permissionStatusNote.collectAsStateWithLifecycle()
+    val memorySnapshot by viewModel.memorySnapshot.collectAsStateWithLifecycle()
+    val chatSessions by viewModel.chatSessions.collectAsStateWithLifecycle()
+    val activeSessionId by viewModel.activeSessionId.collectAsStateWithLifecycle()
+    val activeCanvasDoc by viewModel.activeCanvasDoc.collectAsStateWithLifecycle()
+    val speakingMessageId by viewModel.speakingMessageId.collectAsStateWithLifecycle()
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val uiScope = rememberCoroutineScope()
@@ -120,6 +151,65 @@ private fun PhoneAgentRoot(
 
     var currentTab by rememberSaveable {
         mutableStateOf(if (startOnVoice) AgentTab.VOICE else AgentTab.CHAT)
+    }
+
+    LaunchedEffect(incomingIntent) {
+        val intent = incomingIntent ?: return@LaunchedEffect
+        val goVoice = intent.getBooleanExtra(OverlayActivity.EXTRA_START_VOICE, false)
+        if (goVoice) {
+            currentTab = AgentTab.VOICE
+        } else {
+            when (intent.action) {
+                Intent.ACTION_PROCESS_TEXT -> {
+                    val selected = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString().orEmpty()
+                    if (selected.isNotBlank()) {
+                        viewModel.stageSharedPrompt("Help me with this selected text:\n\n$selected")
+                        currentTab = AgentTab.CHAT
+                    }
+                }
+
+                Intent.ACTION_SEND -> {
+                    val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+                    @Suppress("DEPRECATION")
+                    val streamUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                    } else {
+                        intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                    }
+                    val att = streamUri?.let { readSharedUri(context, it) }
+                    if (att != null) {
+                        viewModel.sendMessage(
+                            text = sharedText.ifBlank { "Analyze this shared file/image." },
+                            attachments = listOf(att),
+                        )
+                    } else if (sharedText.isNotBlank()) {
+                        viewModel.stageSharedPrompt(sharedText)
+                    }
+                    currentTab = AgentTab.CHAT
+                }
+
+                Intent.ACTION_SEND_MULTIPLE -> {
+                    val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+                    @Suppress("DEPRECATION")
+                    val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                    } else {
+                        intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                    }
+                    val atts = uris.orEmpty().take(5).mapNotNull { readSharedUri(context, it) }
+                    if (atts.isNotEmpty()) {
+                        viewModel.sendMessage(
+                            text = sharedText.ifBlank { "Analyze these shared files/images." },
+                            attachments = atts,
+                        )
+                    } else if (sharedText.isNotBlank()) {
+                        viewModel.stageSharedPrompt(sharedText)
+                    }
+                    currentTab = AgentTab.CHAT
+                }
+            }
+        }
+        onConsumeIncomingIntent()
     }
 
     // Track active permission prompt ID for ActivityResult callbacks
@@ -372,9 +462,16 @@ private fun PhoneAgentRoot(
                         uiState = uiState,
                         settings = settings,
                         privilegeStatus = privilegeStatus,
-                        onSendMessage = { text, photo -> viewModel.sendMessage(text, photo) },
+                        activeGemName = memorySnapshot.gems.firstOrNull { it.id == memorySnapshot.activeGemId }?.name ?: "Default",
+                        speakingMessageId = speakingMessageId,
+                        onSendMessage = { text, atts -> viewModel.sendMessage(text, atts) },
                         onClearChat = { viewModel.clearChat() },
+                        onNewChatSession = { viewModel.createNewChatSession() },
                         onNavigateToVoice = { currentTab = AgentTab.VOICE },
+                        onNavigateToHub = { currentTab = AgentTab.HUB },
+                        onToggleSpeak = { id, text -> viewModel.toggleSpeakMessage(id, text) },
+                        onOpenCanvas = { title, content, format -> viewModel.openCanvasForText(title, content, format) },
+                        onConsumeSharedPrompt = { viewModel.consumeSharedPrompt() },
                         modifier = contentModifier,
                     )
 
@@ -397,6 +494,52 @@ private fun PhoneAgentRoot(
                             viewModel.attachMediaProjectionAndShare(code, data)
                         },
                         onSendVoiceCameraFrame = { bytes -> viewModel.sendVoiceCameraFrame(bytes) },
+                        onSendVoiceCameraStreamFrame = { bytes -> viewModel.sendVoiceCameraStreamFrame(bytes) },
+                        onSetCameraStreaming = { active, front -> viewModel.setVoiceCameraStreaming(active, front) },
+                        onToggleGuidedVision = { viewModel.toggleGuidedVision() },
+                        onInterruptLiveOutput = { viewModel.interruptLiveOutput() },
+                        modifier = contentModifier,
+                    )
+
+                    AgentTab.HUB -> HubScreen(
+                        snapshot = memorySnapshot,
+                        sessions = chatSessions,
+                        activeSessionId = activeSessionId,
+                        onSelectChatSession = { id ->
+                            viewModel.selectChatSession(id)
+                            currentTab = AgentTab.CHAT
+                        },
+                        onNewChatSession = {
+                            viewModel.createNewChatSession()
+                            currentTab = AgentTab.CHAT
+                        },
+                        onDeleteChatSession = { id -> viewModel.deleteChatSession(id) },
+                        onListPackages = { q, incSys -> viewModel.listInstalledPackages(q, incSys) },
+                        onListActivities = { pkg, flt -> viewModel.listActivitiesForPackage(pkg, flt) },
+                        onLaunchActivity = { act, extras, cb -> viewModel.launchActivityEntry(act, extras, cb) },
+                        onPinActivityShortcut = { act -> viewModel.pinActivityShortcut(act) },
+                        onSelectGem = { id -> viewModel.selectGem(id) },
+                        onCreateGem = { name, desc, inst -> viewModel.createGem(name, desc, inst) },
+                        onDeleteGem = { id -> viewModel.deleteGem(id) },
+                        onAddSavedMemory = { fact, cat -> viewModel.addSavedMemory(fact, cat) },
+                        onDeleteSavedMemory = { id -> viewModel.deleteSavedMemory(id) },
+                        onAddScheduledAction = { title, prompt, cadence ->
+                            viewModel.addScheduledAction(title, prompt, cadence)
+                        },
+                        onToggleScheduledAction = { id -> viewModel.toggleScheduledAction(id) },
+                        onRunScheduledActionNow = { id -> viewModel.runScheduledActionNow(id) },
+                        onDeleteScheduledAction = { id -> viewModel.deleteScheduledAction(id) },
+                        onRunRoutinePrompt = { prompt ->
+                            currentTab = AgentTab.CHAT
+                            viewModel.sendMessage(prompt)
+                        },
+                        onAddNote = { t, c, l -> viewModel.addNote(t, c, l) },
+                        onDeleteNote = { id -> viewModel.deleteNote(id) },
+                        onCompleteReminder = { id -> viewModel.completeReminder(id) },
+                        onDeleteReminder = { id -> viewModel.deleteReminder(id) },
+                        onOpenCanvasDoc = { doc -> viewModel.openCanvasDoc(doc) },
+                        onCreateBlankCanvas = { viewModel.openCanvasForText("New Document", "# Untitled\n", "markdown") },
+                        onDeleteCanvasDoc = { id -> viewModel.deleteCanvasDoc(id) },
                         modifier = contentModifier,
                     )
 
@@ -432,13 +575,39 @@ private fun PhoneAgentRoot(
                         onGrantAllPermissions = { startGiveAllPermissions() },
                         onUpdateSecurityMode = { mode -> viewModel.updateSecurityMode(mode) },
                         onClearSessionApprovals = { viewModel.clearSessionApprovals() },
-                        onUpdateVoiceOptions = { inputMode, outputRoute, busNoiseGuard ->
-                            viewModel.updateVoiceOptions(inputMode, outputRoute, busNoiseGuard)
+                        onUpdateVoiceOptions = { inputMode, outputRoute, busNoiseGuard, interruptLive, speed, translateLang, guidedVision ->
+                            viewModel.updateVoiceOptions(
+                                inputMode = inputMode,
+                                outputRoute = outputRoute,
+                                busNoiseGuard = busNoiseGuard,
+                                interruptLiveResponses = interruptLive,
+                                speakSpeedLabel = speed,
+                                translateLanguage = translateLang,
+                                guidedVisionEnabled = guidedVision,
+                            )
+                        },
+                        onUpdateLockScreenAndMemory = { lockOverlay, lockSensitive, useMemory ->
+                            viewModel.updateLockScreenAndMemory(lockOverlay, lockSensitive, useMemory)
+                        },
+                        hasHomeAssistantToken = viewModel.hasHomeAssistantToken(),
+                        onSaveSmartHomeAndMcp = { haUrl, haTok, mcpUrl, mcpTok ->
+                            viewModel.updateSmartHomeAndMcp(haUrl, haTok, mcpUrl, mcpTok)
                         },
                         modifier = contentModifier,
                     )
                 }
             }
+        }
+
+        // Canvas Editor / Preview Modal
+        activeCanvasDoc?.let { doc ->
+            CanvasModal(
+                doc = doc,
+                onSave = { id, title, format, content ->
+                    viewModel.saveCanvasEdits(id, title, format, content)
+                },
+                onClose = { viewModel.closeCanvas() },
+            )
         }
 
         // Security Confirmation Modal Overlay
@@ -463,3 +632,21 @@ private fun PhoneAgentRoot(
         }
     }
 }
+
+private fun readSharedUri(context: Context, uri: Uri): ImageAttachment? = runCatching {
+    val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+    var name = uri.lastPathSegment ?: "shared"
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+        if (c.moveToFirst()) name = c.getString(0) ?: name
+    }
+    val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+    if (raw.size > 15 * 1024 * 1024) return null
+    if (mime.startsWith("image/")) {
+        val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size)
+        if (bmp != null) {
+            val scaled = ScreenBitmapUtils.bitmapToScaledJpeg(bmp, maxDim = 1280, quality = 80, recycleInput = true)
+            return@runCatching ImageAttachment(scaled, "image/jpeg", name)
+        }
+    }
+    ImageAttachment(raw, mime, name)
+}.getOrNull()

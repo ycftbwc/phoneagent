@@ -56,6 +56,7 @@ class GeminiLiveVoiceClient(
         toolDispatcher: AgentToolDispatcher,
         scope: CoroutineScope,
         thinkingLevel: String = "LOW",
+        interruptLiveResponses: Boolean = true,
     ) {
         val trimmedKey = apiKey.trim()
         if (trimmedKey.isEmpty()) {
@@ -74,6 +75,7 @@ class GeminiLiveVoiceClient(
             systemInstruction = systemInstruction,
             toolDeclarations = toolDispatcher.toolDeclarations(),
             thinkingLevel = thinkingLevel,
+            interruptLiveResponses = interruptLiveResponses,
         )
 
         val request = Request.Builder()
@@ -211,6 +213,7 @@ class GeminiLiveVoiceClient(
         systemInstruction: String,
         toolDeclarations: List<ToolDeclarationSpec>,
         thinkingLevel: String = "LOW",
+        interruptLiveResponses: Boolean = true,
     ): String {
         val bareModel = model.trim().removePrefix("models/")
         val normalizedModel = "models/$bareModel"
@@ -309,6 +312,14 @@ class GeminiLiveVoiceClient(
                     }
                     put("inputAudioTranscription", buildJsonObject {})
                     put("outputAudioTranscription", buildJsonObject {})
+                    if (!interruptLiveResponses) {
+                        put(
+                            "realtimeInputConfig",
+                            buildJsonObject {
+                                put("activityHandling", "NO_INTERRUPTION")
+                            }
+                        )
+                    }
                 }
             )
         }

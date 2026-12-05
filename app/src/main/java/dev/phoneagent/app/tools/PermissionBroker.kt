@@ -90,16 +90,25 @@ class PermissionBroker(private val context: Context) {
 
     fun allRuntimePermissions(): List<String> = buildList {
         add(Manifest.permission.RECORD_AUDIO)
+        add(Manifest.permission.CAMERA)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             add(Manifest.permission.POST_NOTIFICATIONS)
+            add(Manifest.permission.READ_MEDIA_IMAGES)
+            add(Manifest.permission.READ_MEDIA_VIDEO)
+        } else {
+            add(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
         add(Manifest.permission.READ_CONTACTS)
         add(Manifest.permission.READ_CALENDAR)
         add(Manifest.permission.WRITE_CALENDAR)
         add(Manifest.permission.CALL_PHONE)
+        add(Manifest.permission.ANSWER_PHONE_CALLS)
         add(Manifest.permission.SEND_SMS)
         add(Manifest.permission.ACCESS_COARSE_LOCATION)
         add(Manifest.permission.ACCESS_FINE_LOCATION)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            add(Manifest.permission.ACTIVITY_RECOGNITION)
+        }
     }
 
     fun missingRuntimePermissions(): List<String> =

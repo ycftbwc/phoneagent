@@ -52,16 +52,43 @@ object CommandRiskClassifier {
         "set_battery_saver",
         "clipboard_control",
         "take_screenshot",
+        "deep_research",
+        "search_places",
+        "youtube_info",
+        "news_briefing",
+        "dictionary_lookup",
+        "calculate_and_convert",
+        "random_utility",
+        "dismiss_notification",
+        "get_now_playing",
+        "search_device_photos",
+        "open_settings",
+        "find_my_phone",
+        "launch_song_search",
+        "get_device_diagnostics",
+        "manage_saved_info",
+        "manage_gems",
+        "manage_scheduled_actions",
+        "create_canvas",
+        "search_past_chats",
+        "speak_aloud",
+        "list_app_activities",
     )
 
     private val HIGH_RISK_TOOL_NAMES = setOf(
         "place_call",
         "send_sms",
+        "reply_to_notification",
     )
 
     private val MODERATE_TOOL_NAMES = setOf(
         "add_calendar_event",
         "send_app_message",
+        "manage_calendar",
+        "phone_call_action",
+        "smart_home_control",
+        "custom_mcp_call",
+        "launch_app_activity",
     )
 
     private val SIMPLE_READONLY_COMMANDS = setOf(
@@ -397,6 +424,17 @@ object CommandRiskClassifier {
                 level = RiskLevel.SAFE,
                 isWhitelisted = true,
                 reason = "Whitelisted assistant tool: $normalizedTool",
+                normalizedCommand = normalizedSummary,
+            )
+        }
+
+        if (normalizedTool == "toggle_system_setting") {
+            val lowerArgs = argsSummary.lowercase()
+            val riskyToggle = lowerArgs.contains("location") || lowerArgs.contains("hotspot")
+            return RiskAssessment(
+                level = if (riskyToggle) RiskLevel.MODERATE else RiskLevel.SAFE,
+                isWhitelisted = !riskyToggle,
+                reason = if (riskyToggle) "Toggling location/hotspot requires confirmation" else "Safe system toggle",
                 normalizedCommand = normalizedSummary,
             )
         }
