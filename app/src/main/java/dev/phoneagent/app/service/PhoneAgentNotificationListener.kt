@@ -10,7 +10,10 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import dev.phoneagent.app.PhoneAgentApplication
+import dev.phoneagent.app.data.AutoAnnounceMode
 import dev.phoneagent.app.security.SecretRedactor
+import dev.phoneagent.app.voice.SpeechReadAloudManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -68,7 +71,55 @@ class PhoneAgentNotificationListener : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
-        recordNotification(sbn)
+        val snapshot = recordNotification(sbn)
+        maybeAutoAnnounce(sbn, snapshot)
+    }
+
+    private fun maybeAutoAnnounce(sbn: StatusBarNotification, snapshot: NotificationSnapshot) {
+        val flags = sbn.notification?.flags ?: 0
+        if ((flags and Notification.FLAG_ONGOING_EVENT) != 0) return
+        if ((flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+        if (sbn.packageName == packageName) return
+        if (snapshot.title.isEmpty() && snapshot.text.isEmpty()) return
+
+        val dedupeKey = "${sbn.key.orEmpty()}|${sbn.postTime}"
+        val isNew = synchronized(dedupeLock) {
+            if (recentDedupeSet.contains(dedupeKey)) {
+                false
+            } else {
+                if (recentDedupeQueue.size >= MAX_DEDUPE_SIZE) {
+                    val oldest = recentDedupeQueue.removeFirst()
+                    recentDedupeSet.remove(oldest)
+                }
+                recentDedupeQueue.addLast(dedupeKey)
+                recentDedupeSet.add(dedupeKey)
+                true
+            }
+        }
+        if (!isNew) return
+
+        val container = (applicationContext as? PhoneAgentApplication)?.container ?: return
+        val mode = container.currentSettings.value.autoAnnounceNotifications
+        val shouldAnnounce = when (mode) {
+            AutoAnnounceMode.ALWAYS -> true
+            AutoAnnounceMode.HEADPHONES_ONLY ->
+                SpeechReadAloudManager.isHeadphonesOrBluetoothConnected(applicationContext)
+            AutoAnnounceMode.OFF -> false
+        }
+        if (!shouldAnnounce) return
+
+        val header = listOf(snapshot.appLabel, snapshot.title)
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString(": ")
+        val announcement = when {
+            header.isNotBlank() && snapshot.text.isNotBlank() -> "$header. ${snapshot.text}"
+            header.isNotBlank() -> header
+            else -> snapshot.text
+        }
+        if (announcement.isNotBlank()) {
+            container.readAloudManager.enqueueAnnouncement(announcement, respectCallState = true)
+        }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
@@ -79,7 +130,7 @@ class PhoneAgentNotificationListener : NotificationListenerService() {
         replyHandles.remove(key)
     }
 
-    private fun recordNotification(sbn: StatusBarNotification) {
+    private fun recordNotification(sbn: StatusBarNotification): NotificationSnapshot {
         val key = sbn.key.orEmpty()
         val packageName = sbn.packageName.orEmpty()
         val appLabel = resolveAppLabel(packageName)
@@ -129,6 +180,7 @@ class PhoneAgentNotificationListener : NotificationListenerService() {
             }
             buffer.addLast(snapshot)
         }
+        return snapshot
     }
 
     private fun extractExtraText(extras: Bundle?, key: String): String {
@@ -154,9 +206,13 @@ class PhoneAgentNotificationListener : NotificationListenerService() {
 
     companion object {
         private const val MAX_BUFFER_SIZE = 50
+        private const val MAX_DEDUPE_SIZE = 200
         private val lock = Any()
         private val buffer = ArrayDeque<NotificationSnapshot>(MAX_BUFFER_SIZE)
         private val replyHandles = ConcurrentHashMap<String, ReplyActionHandle>()
+        private val dedupeLock = Any()
+        private val recentDedupeQueue = ArrayDeque<String>(MAX_DEDUPE_SIZE)
+        private val recentDedupeSet = HashSet<String>(MAX_DEDUPE_SIZE)
 
         @Volatile
         private var instanceRef: WeakReference<PhoneAgentNotificationListener>? = null

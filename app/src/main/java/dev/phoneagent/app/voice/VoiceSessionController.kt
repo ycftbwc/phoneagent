@@ -19,8 +19,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -71,6 +74,11 @@ class VoiceSessionController(
 
     private val _state = MutableStateFlow(VoiceUiState())
     val state: StateFlow<VoiceUiState> = _state.asStateFlow()
+
+    private val _closeAssistantEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val closeAssistantEvents: SharedFlow<String> = _closeAssistantEvents.asSharedFlow()
+
+    private var pendingShutdownJob: Job? = null
 
     // Reset transcript bubbles cleanly across turn boundaries instead of appending forever.
     private var assistantTurnEnded = true
@@ -145,6 +153,8 @@ class VoiceSessionController(
     }
 
     fun stopSession() {
+        pendingShutdownJob?.cancel()
+        pendingShutdownJob = null
         flushPendingTranscriptToHistory()
         stopScreenSharing()
         screenCaptureManager.releaseMediaProjection()
@@ -157,6 +167,28 @@ class VoiceSessionController(
         interactionInProgress = false
         _state.value = VoiceUiState(connectionState = VoiceConnectionState.IDLE)
         context.stopService(Intent(context, VoiceAgentService::class.java))
+    }
+
+    fun isLiveActive(): Boolean =
+        _state.value.connectionState == VoiceConnectionState.LIVE ||
+            _state.value.connectionState == VoiceConnectionState.CONNECTING
+
+    fun toggleSession() {
+        if (isLiveActive()) stopSession() else startSession()
+    }
+
+    fun requestSelfShutdown(mode: String = "all") {
+        val norm = mode.trim().lowercase().ifBlank { "all" }
+        pendingShutdownJob?.cancel()
+        pendingShutdownJob = scope.launch {
+            if (_state.value.connectionState == VoiceConnectionState.LIVE) {
+                delay(1800L)
+            }
+            if (norm == "voice" || norm == "all") {
+                stopSession()
+            }
+            _closeAssistantEvents.tryEmit(norm)
+        }
     }
 
     fun toggleMute() {
@@ -506,8 +538,11 @@ class VoiceSessionController(
         if (settings.guidedVisionEnabled) {
             appendLine("Guided Vision Active: Whenever viewing camera or screen frames, give clear audio cues, read labels verbatim, describe objects/colors, and help frame the camera.")
         }
-        appendLine("Use your declared tools whenever asked to check device info, weather, free live web search, deep research, places, news/crypto/stocks, YouTube info, dictionary, math/units/currency conversions, random tools, notes/lists, reminders, scheduled AI actions, Canvas, routines, Gems, saved info, past chat search, navigation, music playback/now-playing, messaging apps, inline notification replies, camera, alarms/timers, listing/launching app activities (Activity Launcher), system toggles, opening settings, finding phone, Smart Home, or shell commands.")
-        appendLine("If the user asks what is on their screen or asks you to read/look at the screen, call `see_screen`.")
+        appendLine("Use your declared tools whenever asked to check device info, weather, free live web search, deep research, places, news/crypto/stocks, YouTube info, dictionary, math/units/currency conversions, world clock, stopwatch, sleep timer, flashlight brightness levels, focus profiles (work/sleep/driving/gaming), call audio routing (speaker/bluetooth/earpiece), screen recording, NATO spelling/pronunciation, emergency check-in drafts, random tools, notes/lists, reminders, scheduled AI actions, Canvas, routines, Gems, saved info, past chat search, navigation, music playback/now-playing, messaging apps, inline notification replies, camera, alarms/timers, listing/launching app activities (Activity Launcher), system toggles, opening settings, finding phone, Smart Home, or shell commands.")
+        appendLine("Screen awareness & exact clicking rules:")
+        appendLine("- You have multiple ways to read the phone screen: call `see_screen` for BOTH visual vision reading (or Live frame) AND the multi-window clickable UI nodes map + display resolution, OR call `get_screen_ui` for fast full multi-window Accessibility/uiautomator nodes (`centerX`, `centerY`, bounds, `clickable`, `editable`, `scrollable`).")
+        appendLine("- For clicking/typing multi-step workflows ('click this then click that'), ALWAYS prefer semantic `ui_interact(action=\"click_text\", text=...)` or `click_id` or `input_text` with `target_hint`, OR pass exact `centerX`/`centerY` returned by `get_screen_ui`/`see_screen`/`postActionUiNodes` — NEVER guess coordinates visually from a screenshot unless passing `normalized=true` on a 0..1000 grid. Always read the returned `postActionUiNodes` before clicking the next button.")
+        appendLine("- If the user asks to stop listening, close Voice mode, turn off or hide the assistant, or says goodbye to end the session, reply briefly and call `close_assistant(mode=\"voice\")` or `close_assistant(mode=\"all\")`.")
         appendLine("If the user invokes a routine (e.g. 'Commute Mode', 'Morning Briefing'), call `manage_routines(action=\"run\", name=...)` and carry out the steps.")
         appendLine("Current security mode: ${settings.securityMode.name}.")
         appendLine("For run_shell in AUTO_AGENT mode, set agentMarkedRisky=true and explain agentRiskReason if a command could delete data, alter critical settings, or disrupt connectivity.")

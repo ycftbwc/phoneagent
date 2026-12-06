@@ -290,6 +290,13 @@ class CommandRiskClassifierTest {
             "search_past_chats",
             "speak_aloud",
             "list_app_activities",
+            // v0.6.0 SAFE tools
+            "close_assistant",
+            "world_clock",
+            "stopwatch",
+            "sleep_timer",
+            "flashlight_brightness",
+            "spell_nato",
         )
         safeNewTools.forEach { name ->
             val assessed = CommandRiskClassifier.classifyToolAction(name, "sample")
@@ -297,7 +304,18 @@ class CommandRiskClassifierTest {
             assertTrue("Expected whitelisted for $name", assessed.isWhitelisted)
         }
 
-        val modTools = listOf("send_app_message", "manage_calendar", "phone_call_action", "smart_home_control", "custom_mcp_call", "launch_app_activity")
+        val modTools = listOf(
+            "send_app_message",
+            "manage_calendar",
+            "phone_call_action",
+            "smart_home_control",
+            "custom_mcp_call",
+            "launch_app_activity",
+            // v0.6.0 MODERATE tools
+            "focus_profile",
+            "call_audio_route",
+            "screen_record",
+        )
         modTools.forEach { name ->
             val assessed = CommandRiskClassifier.classifyToolAction(name, "sample")
             assertEquals("Expected MODERATE for $name", RiskLevel.MODERATE, assessed.level)
@@ -332,6 +350,10 @@ class CommandRiskClassifierTest {
         val callTool = CommandRiskClassifier.classifyToolAction("place_call", "number=911")
         assertEquals(RiskLevel.HIGH, callTool.level)
         assertFalse(callTool.isWhitelisted)
+
+        val emergencyTool = CommandRiskClassifier.classifyToolAction("emergency_check_in", "recipient=+1234567890")
+        assertEquals(RiskLevel.HIGH, emergencyTool.level)
+        assertFalse(emergencyTool.isWhitelisted)
 
         val sensitiveUi = CommandRiskClassifier.classifyToolAction("ui_interact", "type password into field")
         assertEquals(RiskLevel.HIGH, sensitiveUi.level)

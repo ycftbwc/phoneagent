@@ -73,12 +73,19 @@ object CommandRiskClassifier {
         "search_past_chats",
         "speak_aloud",
         "list_app_activities",
+        "close_assistant",
+        "world_clock",
+        "stopwatch",
+        "sleep_timer",
+        "flashlight_brightness",
+        "spell_nato",
     )
 
     private val HIGH_RISK_TOOL_NAMES = setOf(
         "place_call",
         "send_sms",
         "reply_to_notification",
+        "emergency_check_in",
     )
 
     private val MODERATE_TOOL_NAMES = setOf(
@@ -89,6 +96,9 @@ object CommandRiskClassifier {
         "smart_home_control",
         "custom_mcp_call",
         "launch_app_activity",
+        "focus_profile",
+        "call_audio_route",
+        "screen_record",
     )
 
     private val SIMPLE_READONLY_COMMANDS = setOf(

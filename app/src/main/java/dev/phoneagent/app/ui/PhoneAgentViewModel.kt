@@ -8,6 +8,7 @@ import dev.phoneagent.app.PhoneAgentApplication
 import dev.phoneagent.app.data.AgentSettings
 import dev.phoneagent.app.data.AssistantMemorySnapshot
 import dev.phoneagent.app.data.AuditEntry
+import dev.phoneagent.app.data.AutoAnnounceMode
 import dev.phoneagent.app.data.CanvasDocItem
 import dev.phoneagent.app.data.ChatSessionRecord
 import dev.phoneagent.app.data.PrivilegePreference
@@ -649,6 +650,22 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun updateV06Controls(
+        floatingBubbleEnabled: Boolean,
+        autoStartVoiceOnShortcut: Boolean,
+        autoAnnounceNotifications: AutoAnnounceMode,
+    ) {
+        viewModelScope.launch {
+            container.settingsRepository.update {
+                it.copy(
+                    floatingBubbleEnabled = floatingBubbleEnabled,
+                    autoStartVoiceOnShortcut = autoStartVoiceOnShortcut,
+                    autoAnnounceNotifications = autoAnnounceNotifications,
+                )
+            }
+        }
+    }
+
     fun updateSmartHomeAndMcp(
         homeAssistantUrl: String,
         homeAssistantToken: String,
@@ -698,7 +715,9 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
             appendLine("Translation Preference: Respond in or translate as requested for ${settings.translateLanguage}.")
         }
         appendLine("The user may be commuting (on a bus, metro, or walking), so keep answers concise, scannable, and action-oriented.")
-        appendLine("Use dedicated free tools before run_shell: web_search, deep_research, read_webpage, get_weather, get_location, search_places, youtube_info, news_briefing, dictionary_lookup, calculate_and_convert, random_utility, volume_control, set_ringer_mode, media_control, play_media, get_now_playing, launch_song_search, set_brightness, set_dnd, set_flashlight, set_battery_saver, set_alarm, set_timer, manage_clock, list_apps, launch_app, list_app_activities, launch_app_activity, open_url, navigate_to, search_contacts, query_calendar, add_calendar_event, manage_calendar, manage_notes, manage_reminders, manage_routines, manage_saved_info, manage_gems, manage_scheduled_actions, create_canvas, search_past_chats, place_call, phone_call_action, send_sms, send_app_message, read_notifications, reply_to_notification, dismiss_notification, search_device_photos, clipboard_control, open_camera, take_screenshot, see_screen, get_screen_ui, ui_interact, toggle_connectivity, toggle_system_setting, open_settings, find_my_phone, get_device_diagnostics, smart_home_control, custom_mcp_call, speak_aloud, device_power.")
+        appendLine("Use dedicated free tools before run_shell: web_search, deep_research, read_webpage, get_weather, get_location, search_places, youtube_info, news_briefing, dictionary_lookup, calculate_and_convert, random_utility, world_clock, stopwatch, sleep_timer, flashlight_brightness, focus_profile, call_audio_route, screen_record, spell_nato, emergency_check_in, close_assistant, volume_control, set_ringer_mode, media_control, play_media, get_now_playing, launch_song_search, set_brightness, set_dnd, set_flashlight, set_battery_saver, set_alarm, set_timer, manage_clock, list_apps, launch_app, list_app_activities, launch_app_activity, open_url, navigate_to, search_contacts, query_calendar, add_calendar_event, manage_calendar, manage_notes, manage_reminders, manage_routines, manage_saved_info, manage_gems, manage_scheduled_actions, create_canvas, search_past_chats, place_call, phone_call_action, send_sms, send_app_message, read_notifications, reply_to_notification, dismiss_notification, search_device_photos, clipboard_control, open_camera, take_screenshot, see_screen, get_screen_ui, ui_interact, toggle_connectivity, toggle_system_setting, open_settings, find_my_phone, get_device_diagnostics, smart_home_control, custom_mcp_call, speak_aloud, device_power.")
+        appendLine("Screen reading & accurate clicking rules: you have multiple inspection ways — call see_screen (combined visual reading + multi-window UI nodes + display pixel size) OR get_screen_ui (multi-window clickable/editable/scrollable nodes with exact centerX/centerY and uiautomator fallback). When clicking/typing ('click this then click that'), ALWAYS prefer semantic ui_interact(action=\"click_text\", text=...) / click_id / input_text(target_hint=...) / scroll_down / scroll_up, or pass exact centerX/centerY from get_screen_ui/postActionUiNodes rather than guessing coordinates (or pass normalized=true for 0..1000 coords).")
+        appendLine("When the user says to close/hide/shut down the assistant or stop voice mode, call close_assistant.")
         appendLine("When creating long reports, HTML mini-apps, slide outlines, or code files, consider saving them to Canvas via create_canvas so the user can edit, preview, and export them.")
         appendLine("When a user invokes a routine (e.g. 'Good morning', 'Commute Mode', 'Quiet Transit'), call manage_routines(action=\"run\", name=...) and execute its steps.")
         appendLine("When using run_shell: prefer read-only whitelisted commands; current security mode: ${settings.securityMode.name}; set agentMarkedRisky=true in AUTO_AGENT mode for mutating commands; never print secrets or keys.")

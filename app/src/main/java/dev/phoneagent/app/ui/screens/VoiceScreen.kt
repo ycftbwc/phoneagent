@@ -278,6 +278,25 @@ fun VoiceScreen(
                         )
                     }
 
+                    if (isLive || isConnecting) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = RoseRisk.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, RoseRisk.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onStopVoice() },
+                        ) {
+                            Text(
+                                text = "1-Tap Close",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = RoseRisk,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+
                     Text(
                         text = "${settings.liveModel} · ${settings.voiceName}",
                         style = MaterialTheme.typography.labelMedium,

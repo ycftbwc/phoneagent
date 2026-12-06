@@ -33,6 +33,9 @@ import dev.phoneagent.app.privilege.PrivilegeBackend
 import dev.phoneagent.app.security.SecretRedactor
 import dev.phoneagent.app.service.PhoneAgentAccessibilityService
 import dev.phoneagent.app.service.PhoneAgentNotificationListener
+import dev.phoneagent.app.service.UiActionResult
+import dev.phoneagent.app.service.UiNodeInfo
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
@@ -42,6 +45,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import kotlin.math.roundToInt
 
 class AssistantTools(
     private val context: Context,
@@ -825,6 +829,7 @@ class AssistantTools(
     }
 
     suspend fun seeScreen(question: String? = null): ToolExecutionResult {
+        val (displayWidthPx, displayHeightPx) = getDisplayDimensions()
         val manager = screenCaptureManager
         if (manager != null) {
             val capture = manager.captureOnce(maxDim = 1024, quality = 72)
@@ -832,15 +837,25 @@ class AssistantTools(
             if (capture.ok && jpegBytes != null && jpegBytes.isNotEmpty()) {
                 val sentToLive = liveScreenFrameSink?.invoke(jpegBytes) == true
                 if (sentToLive) {
-                    val uiFallback = getScreenUi()
-                    val uiHint = if (uiFallback.ok) uiFallback.output.toString().take(1500) else ""
+                    val service = PhoneAgentAccessibilityService.instance
+                    val uiSnapshot = service?.captureScreenNodes(120)
+                    val uiFallback = if (uiSnapshot == null) getScreenUi() else null
+                    val uiHint = if (uiFallback?.ok == true) uiFallback.output.toString().take(1500) else ""
                     return ToolExecutionResult(
                         ok = true,
                         output = buildJsonObject {
                             put("sentVideoFrameToLive", true)
                             put("captureSource", capture.source)
+                            put("captureMethod", capture.source)
                             put("jpegBytes", jpegBytes.size)
-                            if (uiHint.isNotBlank()) put("uiSummary", uiHint)
+                            put("displayWidthPx", displayWidthPx)
+                            put("displayHeightPx", displayHeightPx)
+                            if (uiSnapshot != null) {
+                                put("foregroundPackage", uiSnapshot.first ?: "")
+                                put("uiNodes", buildCompactUiNodesJson(uiSnapshot.second, limit = 40))
+                            } else if (uiHint.isNotBlank()) {
+                                put("uiSummary", uiHint)
+                            }
                         },
                         displaySummary = "Sent live screen frame via ${capture.source}",
                         usedBackend = capture.source,
@@ -853,11 +868,20 @@ class AssistantTools(
                     visionScreenAnalyzer?.invoke(jpegBytes, prompt)
                 }.getOrNull()
                 if (!visionText.isNullOrBlank()) {
+                    val service = PhoneAgentAccessibilityService.instance
+                    val uiSnapshot = service?.captureScreenNodes(120)
                     return ToolExecutionResult(
                         ok = true,
                         output = buildJsonObject {
                             put("captureSource", capture.source)
+                            put("captureMethod", capture.source)
                             put("visualReading", SecretRedactor.redact(visionText))
+                            put("displayWidthPx", displayWidthPx)
+                            put("displayHeightPx", displayHeightPx)
+                            if (uiSnapshot != null) {
+                                put("foregroundPackage", uiSnapshot.first ?: "")
+                                put("uiNodes", buildCompactUiNodesJson(uiSnapshot.second, limit = 40))
+                            }
                         },
                         displaySummary = "Read screen visually via ${capture.source}",
                         usedBackend = capture.source,
@@ -870,14 +894,16 @@ class AssistantTools(
         return getScreenUi()
     }
 
-    suspend fun getScreenUi(): ToolExecutionResult {
+    suspend fun getScreenUi(maxNodes: Int = 200): ToolExecutionResult {
+        val (displayWidthPx, displayHeightPx) = getDisplayDimensions()
         val service = PhoneAgentAccessibilityService.instance
         if (service != null) {
-            val (pkg, nodes) = service.captureScreenNodes(100)
+            val (pkg, nodes) = service.captureScreenNodes(maxNodes.coerceIn(1, 500))
             val jsonNodes = buildJsonArray {
                 nodes.forEach { node ->
                     add(
                         buildJsonObject {
+                            put("index", node.index)
                             put("text", SecretRedactor.redact(node.text))
                             put("contentDescription", SecretRedactor.redact(node.contentDescription))
                             put("className", node.className)
@@ -885,6 +911,10 @@ class AssistantTools(
                             put("bounds", node.bounds)
                             put("clickable", node.clickable)
                             put("editable", node.editable)
+                            put("scrollable", node.scrollable)
+                            put("enabled", node.enabled)
+                            put("centerX", node.centerX)
+                            put("centerY", node.centerY)
                         }
                     )
                 }
@@ -892,6 +922,9 @@ class AssistantTools(
             return ToolExecutionResult(
                 ok = true,
                 output = buildJsonObject {
+                    put("captureMethod", "Accessibility")
+                    put("displayWidthPx", displayWidthPx)
+                    put("displayHeightPx", displayHeightPx)
                     put("foregroundPackage", pkg ?: "")
                     put("nodeCount", nodes.size)
                     put("nodes", jsonNodes)
@@ -912,6 +945,9 @@ class AssistantTools(
                 return ToolExecutionResult(
                     ok = true,
                     output = buildJsonObject {
+                        put("captureMethod", used.name)
+                        put("displayWidthPx", displayWidthPx)
+                        put("displayHeightPx", displayHeightPx)
                         put("xml", SecretRedactor.redact(res.stdout.take(6000)))
                     },
                     displaySummary = "Captured UI hierarchy via ${used.name}",
@@ -935,20 +971,102 @@ class AssistantTools(
         x2: Float? = null,
         y2: Float? = null,
         text: String? = null,
+        viewId: String? = null,
+        targetHint: String? = null,
+        matchIndex: Int = 0,
+        normalized: Boolean = false,
+        keyCode: Int? = null,
     ): ToolExecutionResult {
-        val normalized = action.trim().lowercase()
+        val normalizedAction = action.trim().lowercase()
+        val (widthPx, heightPx) = getDisplayDimensions()
+
+        fun resolveCoords(rawX: Float?, rawY: Float?): Pair<Float, Float>? {
+            if (rawX == null || rawY == null) return null
+            return if (normalized) {
+                val (px, py) = mapNormalizedToPx(rawX, rawY, widthPx, heightPx)
+                px.toFloat() to py.toFloat()
+            } else {
+                rawX to rawY
+            }
+        }
+
+        val isMutating = normalizedAction in setOf(
+            "tap", "click", "click_text", "click_element", "click_id",
+            "long_click", "swipe", "scroll_down", "scroll_up",
+            "input_text", "type", "keyevent", "back", "home", "recents", "notifications",
+        )
+
         val service = PhoneAgentAccessibilityService.instance
         if (service != null) {
-            val ok = when (normalized) {
+            var actionDetail: String? = null
+            var matchedNode: UiNodeInfo? = null
+            var shellFallbackCmd: String? = null
+
+            val ok = when (normalizedAction) {
                 "tap", "click" -> {
-                    if (x == null || y == null) return failureResult("x and y are required for tap")
-                    service.tapAt(x, y)
+                    val coords = resolveCoords(x, y)
+                    if (coords != null) {
+                        service.tapAt(coords.first, coords.second)
+                    } else if (!text.isNullOrBlank() || !viewId.isNullOrBlank()) {
+                        val res: UiActionResult = service.findAndPerformClick(
+                            textOrDesc = text,
+                            viewId = viewId,
+                            matchIndex = matchIndex,
+                        )
+                        actionDetail = res.message
+                        matchedNode = res.matchedNode
+                        res.success
+                    } else {
+                        return failureResult("x and y (or text/viewId) are required for tap")
+                    }
                 }
+                "click_text", "click_element" -> {
+                    val query = text?.takeIf { it.isNotBlank() } ?: targetHint?.takeIf { it.isNotBlank() }
+                    if (query == null && viewId.isNullOrBlank()) {
+                        return failureResult("text or viewId is required for $normalizedAction")
+                    }
+                    val res = service.findAndPerformClick(
+                        textOrDesc = query,
+                        viewId = viewId,
+                        matchIndex = matchIndex,
+                    )
+                    actionDetail = res.message
+                    matchedNode = res.matchedNode
+                    res.success
+                }
+                "click_id" -> {
+                    val targetId = viewId?.takeIf { it.isNotBlank() } ?: text?.takeIf { it.isNotBlank() }
+                        ?: return failureResult("viewId is required for click_id")
+                    val res = service.findAndPerformClick(
+                        textOrDesc = null,
+                        viewId = targetId,
+                        matchIndex = matchIndex,
+                    )
+                    actionDetail = res.message
+                    matchedNode = res.matchedNode
+                    res.success
+                }
+                "long_click" -> {
+                    val coords = resolveCoords(x, y)
+                    val query = text?.takeIf { it.isNotBlank() } ?: targetHint?.takeIf { it.isNotBlank() }
+                    if (coords == null && query == null) {
+                        return failureResult("x/y or text is required for long_click")
+                    }
+                    service.performLongClick(
+                        x = coords?.first,
+                        y = coords?.second,
+                        textOrDesc = query,
+                    )
+                }
+                "scroll_down" -> service.scrollContainer(forward = true)
+                "scroll_up" -> service.scrollContainer(forward = false)
                 "swipe" -> {
-                    if (x == null || y == null || x2 == null || y2 == null) {
+                    val start = resolveCoords(x, y)
+                    val end = resolveCoords(x2, y2)
+                    if (start == null || end == null) {
                         return failureResult("x, y, x2, y2 are required for swipe")
                     }
-                    service.swipe(x, y, x2, y2)
+                    service.swipe(start.first, start.second, end.first, end.second)
                 }
                 "back" -> service.performGlobal(AccessibilityService.GLOBAL_ACTION_BACK)
                 "home" -> service.performGlobal(AccessibilityService.GLOBAL_ACTION_HOME)
@@ -956,17 +1074,86 @@ class AssistantTools(
                 "notifications" -> service.performGlobal(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
                 "input_text", "type" -> {
                     val value = text ?: return failureResult("text is required for input_text")
-                    service.inputTextOnFocusedNode(value)
+                    val res = service.inputTextOnField(targetHintOrNull = targetHint, text = value)
+                    actionDetail = res.message
+                    matchedNode = res.matchedNode
+                    res.success
+                }
+                "keyevent" -> {
+                    val code = keyCode ?: text?.trim()?.toIntOrNull()
+                        ?: return failureResult("keyCode is required for keyevent")
+                    when (code) {
+                        KeyEvent.KEYCODE_BACK -> service.performGlobal(AccessibilityService.GLOBAL_ACTION_BACK)
+                        KeyEvent.KEYCODE_HOME -> service.performGlobal(AccessibilityService.GLOBAL_ACTION_HOME)
+                        KeyEvent.KEYCODE_APP_SWITCH -> service.performGlobal(AccessibilityService.GLOBAL_ACTION_RECENTS)
+                        else -> {
+                            shellFallbackCmd = "input keyevent $code"
+                            false
+                        }
+                    }
                 }
                 else -> return failureResult("Unsupported ui_interact action: $action")
             }
+
+            if (shellFallbackCmd != null) {
+                val pref = settingsProvider().privilegePreference
+                val backend = commandExecutor.resolveBackend(pref)
+                if (backend == PrivilegeBackend.SHIZUKU || backend == PrivilegeBackend.ROOT) {
+                    val (used, res) = commandExecutor.exec(shellFallbackCmd, pref)
+                    val shellOk = res.exitCode == 0
+                    if (shellOk && isMutating) {
+                        delay(350L)
+                    }
+                    val (postPkg, postNodes) = if (shellOk && isMutating) {
+                        service.captureScreenNodes(120)
+                    } else {
+                        null to emptyList()
+                    }
+                    return ToolExecutionResult(
+                        ok = shellOk,
+                        output = buildJsonObject {
+                            put("action", normalizedAction)
+                            put("performed", shellOk)
+                            put("exitCode", res.exitCode)
+                            if (shellOk && isMutating) {
+                                put("postActionForegroundPackage", postPkg ?: "")
+                                put("postActionUiNodes", buildCompactUiNodesJson(postNodes, limit = 40))
+                            }
+                        },
+                        displaySummary = "UI $normalizedAction via ${used.name}",
+                        usedBackend = used.name,
+                    )
+                }
+                return failureResult("keyCode requires Shizuku/Root for non-global keys")
+            }
+
+            if (ok && isMutating) {
+                delay(350L)
+            }
+            val (postPkg, postNodes) = if (ok && isMutating) {
+                service.captureScreenNodes(120)
+            } else {
+                null to emptyList()
+            }
+
             return ToolExecutionResult(
                 ok = ok,
                 output = buildJsonObject {
-                    put("action", normalized)
+                    put("action", normalizedAction)
                     put("performed", ok)
+                    if (!actionDetail.isNullOrBlank()) put("detail", SecretRedactor.redact(actionDetail))
+                    if (matchedNode != null) {
+                        put("matchedText", SecretRedactor.redact(matchedNode.text))
+                        put("matchedViewId", matchedNode.viewId)
+                        put("matchedCenterX", matchedNode.centerX)
+                        put("matchedCenterY", matchedNode.centerY)
+                    }
+                    if (ok && isMutating) {
+                        put("postActionForegroundPackage", postPkg ?: "")
+                        put("postActionUiNodes", buildCompactUiNodesJson(postNodes, limit = 40))
+                    }
                 },
-                displaySummary = if (ok) "UI $normalized succeeded" else "UI $normalized failed",
+                displaySummary = if (ok) "UI $normalizedAction succeeded" else (actionDetail ?: "UI $normalizedAction failed"),
                 usedBackend = "Accessibility",
             )
         }
@@ -974,34 +1161,69 @@ class AssistantTools(
         val pref = settingsProvider().privilegePreference
         val backend = commandExecutor.resolveBackend(pref)
         if (backend == PrivilegeBackend.SHIZUKU || backend == PrivilegeBackend.ROOT) {
-            val cmd = when (normalized) {
+            val cmd = when (normalizedAction) {
                 "tap", "click" -> {
-                    if (x == null || y == null) return failureResult("x and y are required for tap")
-                    "input tap ${x.toInt()} ${y.toInt()}"
+                    val coords = resolveCoords(x, y)
+                        ?: return failureResult("x and y are required for tap")
+                    "input tap ${coords.first.toInt()} ${coords.second.toInt()}"
+                }
+                "long_click" -> {
+                    val coords = resolveCoords(x, y)
+                        ?: return failureResult("x and y are required for long_click without Accessibility")
+                    val px = coords.first.toInt()
+                    val py = coords.second.toInt()
+                    "input swipe $px $py $px $py 650"
+                }
+                "scroll_down" -> {
+                    val midX = widthPx / 2
+                    val y70 = (heightPx * 0.70f).toInt()
+                    val y30 = (heightPx * 0.30f).toInt()
+                    "input swipe $midX $y70 $midX $y30 350"
+                }
+                "scroll_up" -> {
+                    val midX = widthPx / 2
+                    val y30 = (heightPx * 0.30f).toInt()
+                    val y70 = (heightPx * 0.70f).toInt()
+                    "input swipe $midX $y30 $midX $y70 350"
                 }
                 "swipe" -> {
-                    if (x == null || y == null || x2 == null || y2 == null) {
+                    val start = resolveCoords(x, y)
+                    val end = resolveCoords(x2, y2)
+                    if (start == null || end == null) {
                         return failureResult("x, y, x2, y2 are required for swipe")
                     }
-                    "input swipe ${x.toInt()} ${y.toInt()} ${x2.toInt()} ${y2.toInt()}"
+                    "input swipe ${start.first.toInt()} ${start.second.toInt()} ${end.first.toInt()} ${end.second.toInt()}"
                 }
                 "back" -> "input keyevent 4"
                 "home" -> "input keyevent 3"
                 "recents" -> "input keyevent 187"
+                "notifications" -> "cmd statusbar expand-notifications"
+                "keyevent" -> {
+                    val code = keyCode ?: text?.trim()?.toIntOrNull()
+                        ?: return failureResult("keyCode is required for keyevent")
+                    "input keyevent $code"
+                }
                 "input_text", "type" -> {
                     val value = text ?: return failureResult("text is required for input_text")
                     "input text ${shellQuote(value.replace(" ", "%s"))}"
                 }
+                "click_text", "click_element", "click_id" -> {
+                    return failureResult("$normalizedAction requires Accessibility Service to be enabled")
+                }
                 else -> return failureResult("Unsupported ui_interact action: $action")
             }
             val (used, res) = commandExecutor.exec(cmd, pref)
+            val shellOk = res.exitCode == 0
+            if (shellOk && isMutating) {
+                delay(350L)
+            }
             return ToolExecutionResult(
-                ok = res.exitCode == 0,
+                ok = shellOk,
                 output = buildJsonObject {
-                    put("action", normalized)
+                    put("action", normalizedAction)
                     put("exitCode", res.exitCode)
                 },
-                displaySummary = "UI $normalized via ${used.name}",
+                displaySummary = "UI $normalizedAction via ${used.name}",
                 usedBackend = used.name,
             )
         }
@@ -1222,6 +1444,47 @@ class AssistantTools(
         }
     }
 
+    private fun getDisplayDimensions(): Pair<Int, Int> {
+        val service = PhoneAgentAccessibilityService.instance
+        if (service != null) {
+            val dm = service.getDisplayMetrics()
+            return dm.widthPx to dm.heightPx
+        }
+        val resDm = context.resources.displayMetrics
+        return resDm.widthPixels.coerceAtLeast(1) to resDm.heightPixels.coerceAtLeast(1)
+    }
+
+    private fun buildCompactUiNodesJson(
+        nodes: List<UiNodeInfo>,
+        limit: Int,
+    ): JsonArray {
+        val interactive = nodes.filter {
+            it.clickable || it.editable || it.scrollable ||
+                it.text.isNotBlank() || it.contentDescription.isNotBlank()
+        }
+        val selected = (if (interactive.isNotEmpty()) interactive else nodes).take(limit)
+        return buildJsonArray {
+            selected.forEach { node ->
+                add(
+                    buildJsonObject {
+                        put("index", node.index)
+                        if (node.text.isNotBlank()) put("text", SecretRedactor.redact(node.text))
+                        if (node.contentDescription.isNotBlank()) {
+                            put("contentDescription", SecretRedactor.redact(node.contentDescription))
+                        }
+                        if (node.viewId.isNotBlank()) put("viewId", node.viewId)
+                        put("clickable", node.clickable)
+                        put("editable", node.editable)
+                        put("scrollable", node.scrollable)
+                        put("enabled", node.enabled)
+                        put("centerX", node.centerX)
+                        put("centerY", node.centerY)
+                    }
+                )
+            }
+        }
+    }
+
     internal fun failureResult(message: String): ToolExecutionResult = ToolExecutionResult(
         ok = false,
         output = buildJsonObject { put("error", SecretRedactor.redact(message)) },
@@ -1231,4 +1494,21 @@ class AssistantTools(
 
     internal fun shellQuote(value: String): String =
         "'" + value.replace("'", "'\"'\"'") + "'"
+
+    companion object {
+        fun mapNormalizedToPx(
+            normX: Float,
+            normY: Float,
+            widthPx: Int,
+            heightPx: Int,
+        ): Pair<Int, Int> {
+            val maxW = maxOf(0, widthPx - 1)
+            val maxH = maxOf(0, heightPx - 1)
+            val clampedX = normX.coerceIn(0f, 1000f)
+            val clampedY = normY.coerceIn(0f, 1000f)
+            val px = ((clampedX / 1000f) * maxW).roundToInt().coerceIn(0, maxW)
+            val py = ((clampedY / 1000f) * maxH).roundToInt().coerceIn(0, maxH)
+            return px to py
+        }
+    }
 }

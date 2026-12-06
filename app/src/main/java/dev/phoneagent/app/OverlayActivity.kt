@@ -113,6 +113,10 @@ class OverlayActivity : ComponentActivity() {
                         val i = Intent(this, MainActivity::class.java).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                             putExtra(EXTRA_START_VOICE, openVoice)
+                            if (openVoice) {
+                                putExtra(VoiceLaunchExtras.EXTRA_AUTO_START_VOICE, true)
+                                putExtra(VoiceLaunchExtras.EXTRA_LAUNCH_SOURCE, "overlay")
+                            }
                         }
                         startActivity(i)
                         finish()
@@ -147,6 +151,14 @@ private fun OverlayAssistantSheet(
     var capturedScreenJpeg by remember { mutableStateOf<ByteArray?>(null) }
 
     val pendingConfirmations by container.confirmationGate.pendingRequests.collectAsStateWithLifecycle()
+
+    LaunchedEffect(container) {
+        container.voiceController.closeAssistantEvents.collect { mode ->
+            if (mode == "overlay" || mode == "all") {
+                onDismiss()
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         if (!isDeviceLocked && container.screenCaptureManager.hasZeroPromptCapture()) {

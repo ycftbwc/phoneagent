@@ -5,6 +5,11 @@ import dev.phoneagent.app.data.AssistantMemoryStore
 import dev.phoneagent.app.data.ChatHistoryStore
 import dev.phoneagent.app.data.SavedChatMessage
 import dev.phoneagent.app.gemini.ChatRole
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -146,5 +151,110 @@ class AssistantExtensionsTest {
             "com.example.MainActivity",
             AndroidSystemExtraTools.normalizeComponentClassName("com.example", "com.example/.MainActivity"),
         )
+    }
+
+    @Test
+    fun `mapNormalizedToPx maps corners center clamping and orientation accurately`() {
+        // Portrait 1080x2400 (maxW = 1079, maxH = 2399)
+        assertEquals(0 to 0, AssistantTools.mapNormalizedToPx(0f, 0f, 1080, 2400))
+        assertEquals(540 to 1200, AssistantTools.mapNormalizedToPx(500f, 500f, 1080, 2400))
+        assertEquals(1079 to 2399, AssistantTools.mapNormalizedToPx(1000f, 1000f, 1080, 2400))
+        assertEquals(0 to 0, AssistantTools.mapNormalizedToPx(-25f, -25f, 1080, 2400))
+        assertEquals(1079 to 2399, AssistantTools.mapNormalizedToPx(1250f, 1250f, 1080, 2400))
+
+        // Landscape 2400x1080 (maxW = 2399, maxH = 1079)
+        assertEquals(0 to 0, AssistantTools.mapNormalizedToPx(0f, 0f, 2400, 1080))
+        assertEquals(1200 to 540, AssistantTools.mapNormalizedToPx(500f, 500f, 2400, 1080))
+        assertEquals(2399 to 1079, AssistantTools.mapNormalizedToPx(1000f, 1000f, 2400, 1080))
+        assertEquals(0 to 1079, AssistantTools.mapNormalizedToPx(-25f, 1250f, 2400, 1080))
+    }
+
+    @Test
+    fun `worldClock resolves known cities computes offset diff and rejects unknown zones`() {
+        val fixedEpochMs = 1_765_000_000_000L
+
+        val tokyoVsLondon = SiriParityTools.worldClock(
+            cityOrZone = "Tokyo",
+            compareWithZone = "London",
+            nowEpochMs = fixedEpochMs,
+        )
+        assertTrue(tokyoVsLondon.ok)
+        assertEquals("Asia/Tokyo", tokyoVsLondon.output["zoneId"]?.jsonPrimitive?.content)
+        assertEquals("+09:00", tokyoVsLondon.output["utcOffset"]?.jsonPrimitive?.content)
+        assertEquals("Europe/London", tokyoVsLondon.output["compareZoneId"]?.jsonPrimitive?.content)
+        assertEquals(9.0, tokyoVsLondon.output["hourDifference"]?.jsonPrimitive?.double ?: Double.NaN, 1e-6)
+
+        val nyVsUtc = SiriParityTools.worldClock(
+            cityOrZone = "New York",
+            compareWithZone = "UTC",
+            nowEpochMs = fixedEpochMs,
+        )
+        assertTrue(nyVsUtc.ok)
+        assertEquals("America/New_York", nyVsUtc.output["zoneId"]?.jsonPrimitive?.content)
+        assertEquals("-05:00", nyVsUtc.output["utcOffset"]?.jsonPrimitive?.content)
+        assertEquals("UTC", nyVsUtc.output["compareZoneId"]?.jsonPrimitive?.content)
+        assertEquals(-5.0, nyVsUtc.output["hourDifference"]?.jsonPrimitive?.double ?: Double.NaN, 1e-6)
+
+        val invalidTarget = SiriParityTools.worldClock(
+            cityOrZone = "Atlantis/UnknownCity",
+            nowEpochMs = fixedEpochMs,
+        )
+        assertFalse(invalidTarget.ok)
+
+        val invalidCompare = SiriParityTools.worldClock(
+            cityOrZone = "Tokyo",
+            compareWithZone = "Atlantis/UnknownCity",
+            nowEpochMs = fixedEpochMs,
+        )
+        assertFalse(invalidCompare.ok)
+    }
+
+    @Test
+    fun `stopwatch transitions reset start lap stop status deterministically`() {
+        val resetSnap = SiriParityTools.computeStopwatchState("reset", nowMs = 1000L)
+        assertFalse(resetSnap.running)
+        assertEquals(0L, resetSnap.elapsedMs)
+        assertTrue(resetSnap.lapsMs.isEmpty())
+
+        val startSnap = SiriParityTools.computeStopwatchState("start", nowMs = 1000L)
+        assertTrue(startSnap.running)
+        assertEquals(0L, startSnap.elapsedMs)
+
+        val lapSnap = SiriParityTools.computeStopwatchState("lap", nowMs = 6000L)
+        assertTrue(lapSnap.running)
+        assertEquals(5000L, lapSnap.elapsedMs)
+        assertEquals(listOf(5000L), lapSnap.lapsMs)
+
+        val stopSnap = SiriParityTools.computeStopwatchState("stop", nowMs = 11000L)
+        assertFalse(stopSnap.running)
+        assertEquals(10000L, stopSnap.elapsedMs)
+        assertEquals(listOf(5000L), stopSnap.lapsMs)
+
+        val statusRes = SiriParityTools.stopwatch("status", nowMs = 15000L)
+        assertTrue(statusRes.ok)
+        assertEquals(false, statusRes.output["running"]?.jsonPrimitive?.boolean)
+        assertEquals(10000L, statusRes.output["elapsedMs"]?.jsonPrimitive?.long)
+        assertEquals("00:10.000", statusRes.output["formattedElapsed"]?.jsonPrimitive?.content)
+        assertEquals(1, statusRes.output["lapsMs"]?.jsonArray?.size)
+
+        val invalidRes = SiriParityTools.stopwatch("bogus", nowMs = 15000L)
+        assertFalse(invalidRes.ok)
+
+        // Clean up shared stopwatch state
+        SiriParityTools.computeStopwatchState("reset", nowMs = 15000L)
+    }
+
+    @Test
+    fun `parseFocusProfile and toNatoPhonetic handle valid and edge inputs`() {
+        assertEquals(FocusProfile.WORK, SiriParityTools.parseFocusProfile("Work"))
+        assertEquals(FocusProfile.SLEEP, SiriParityTools.parseFocusProfile("SLEEP"))
+        assertEquals(FocusProfile.DRIVING, SiriParityTools.parseFocusProfile("driving"))
+        assertEquals(FocusProfile.GAMING, SiriParityTools.parseFocusProfile("gaming"))
+        assertEquals(FocusProfile.NORMAL, SiriParityTools.parseFocusProfile("normal"))
+        assertNull(SiriParityTools.parseFocusProfile("unknown_profile"))
+        assertNull(SiriParityTools.parseFocusProfile("   "))
+
+        assertEquals("Sierra Oscar Sierra Niner", SiriParityTools.toNatoPhonetic("SOS 9"))
+        assertEquals("", SiriParityTools.toNatoPhonetic("   "))
     }
 }

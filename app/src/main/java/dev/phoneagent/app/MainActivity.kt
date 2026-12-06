@@ -1,14 +1,18 @@
 package dev.phoneagent.app
 
+import android.Manifest
+import android.app.Activity
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.provider.Settings
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -58,6 +62,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
 import dev.phoneagent.app.gemini.ImageAttachment
+import dev.phoneagent.app.service.FloatingAssistService
 import dev.phoneagent.app.tools.PermissionPromptRequest
 import dev.phoneagent.app.tools.ScreenBitmapUtils
 import dev.phoneagent.app.tools.SpecialPermissionKind
@@ -94,7 +99,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         latestIntent.value = intent
         val launchedFromAssist = intent?.action == Intent.ACTION_ASSIST ||
-            intent?.getBooleanExtra(OverlayActivity.EXTRA_START_VOICE, false) == true
+            intent?.getBooleanExtra(OverlayActivity.EXTRA_START_VOICE, false) == true ||
+            intent?.getBooleanExtra(VoiceLaunchExtras.EXTRA_AUTO_START_VOICE, false) == true
         setContent {
             PhoneAgentTheme {
                 PhoneAgentRoot(
@@ -137,12 +143,18 @@ private fun PhoneAgentRoot(
     val activeCanvasDoc by viewModel.activeCanvasDoc.collectAsStateWithLifecycle()
     val speakingMessageId by viewModel.speakingMessageId.collectAsStateWithLifecycle()
 
+    val appContainer = (context.applicationContext as PhoneAgentApplication).container
     val lifecycleOwner = LocalLifecycleOwner.current
     val uiScope = rememberCoroutineScope()
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshPermissionSummary()
+                if (appContainer.currentSettings.value.floatingBubbleEnabled &&
+                    FloatingAssistService.hasOverlayPermission(context)
+                ) {
+                    FloatingAssistService.start(context)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -153,11 +165,38 @@ private fun PhoneAgentRoot(
         mutableStateOf(if (startOnVoice) AgentTab.VOICE else AgentTab.CHAT)
     }
 
+    LaunchedEffect(settings.floatingBubbleEnabled) {
+        if (settings.floatingBubbleEnabled && FloatingAssistService.hasOverlayPermission(context)) {
+            FloatingAssistService.start(context)
+        } else if (!settings.floatingBubbleEnabled) {
+            FloatingAssistService.stop(context)
+        }
+    }
+
+    LaunchedEffect(appContainer) {
+        appContainer.voiceController.closeAssistantEvents.collect { mode ->
+            when (mode) {
+                "all" -> (context as? Activity)?.finish()
+                "voice" -> currentTab = AgentTab.CHAT
+            }
+        }
+    }
+
     LaunchedEffect(incomingIntent) {
         val intent = incomingIntent ?: return@LaunchedEffect
-        val goVoice = intent.getBooleanExtra(OverlayActivity.EXTRA_START_VOICE, false)
+        val autoStartVoice = intent.getBooleanExtra(VoiceLaunchExtras.EXTRA_AUTO_START_VOICE, false)
+        val goVoice = intent.getBooleanExtra(OverlayActivity.EXTRA_START_VOICE, false) || autoStartVoice
         if (goVoice) {
             currentTab = AgentTab.VOICE
+            if (autoStartVoice) {
+                val hasMic = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO,
+                ) == PackageManager.PERMISSION_GRANTED
+                if (hasMic) {
+                    viewModel.startVoice()
+                }
+            }
         } else {
             when (intent.action) {
                 Intent.ACTION_PROCESS_TEXT -> {
@@ -592,6 +631,9 @@ private fun PhoneAgentRoot(
                         hasHomeAssistantToken = viewModel.hasHomeAssistantToken(),
                         onSaveSmartHomeAndMcp = { haUrl, haTok, mcpUrl, mcpTok ->
                             viewModel.updateSmartHomeAndMcp(haUrl, haTok, mcpUrl, mcpTok)
+                        },
+                        onUpdateV06Controls = { bubble, autoVoice, announce ->
+                            viewModel.updateV06Controls(bubble, autoVoice, announce)
                         },
                         modifier = contentModifier,
                     )

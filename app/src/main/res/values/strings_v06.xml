@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_voice_short">Start Voice Live</string>
+    <string name="shortcut_voice_long">Start or Stop PhoneAgent Live Voice</string>
+    <string name="shortcut_ask_screen_short">Ask Screen</string>
+    <string name="shortcut_ask_screen_long">Ask PhoneAgent about current screen</string>
+    <string name="floating_pill_service_label">PhoneAgent Floating Voice Pill</string>
+</resources>

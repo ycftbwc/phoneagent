@@ -46,6 +46,9 @@ class SettingsRepository(private val context: Context) {
         allowLockScreenOverlay = prefs[KEY_LOCK_OVERLAY] ?: false,
         allowLockScreenSensitive = prefs[KEY_LOCK_SENSITIVE] ?: false,
         useSavedMemory = prefs[KEY_USE_MEMORY] ?: true,
+        floatingBubbleEnabled = prefs[KEY_FLOATING_BUBBLE] ?: false,
+        autoStartVoiceOnShortcut = prefs[KEY_AUTO_START_VOICE] ?: true,
+        autoAnnounceNotifications = enumValueOrDefault(prefs[KEY_AUTO_ANNOUNCE], AutoAnnounceMode.OFF),
         homeAssistantUrl = prefs[KEY_HA_URL].orEmpty(),
         customMcpUrl = prefs[KEY_MCP_URL].orEmpty(),
         onboarded = prefs[KEY_ONBOARDED] ?: false,
@@ -95,6 +98,9 @@ class SettingsRepository(private val context: Context) {
             prefs[KEY_LOCK_OVERLAY] = next.allowLockScreenOverlay
             prefs[KEY_LOCK_SENSITIVE] = next.allowLockScreenSensitive
             prefs[KEY_USE_MEMORY] = next.useSavedMemory
+            prefs[KEY_FLOATING_BUBBLE] = next.floatingBubbleEnabled
+            prefs[KEY_AUTO_START_VOICE] = next.autoStartVoiceOnShortcut
+            prefs[KEY_AUTO_ANNOUNCE] = next.autoAnnounceNotifications.name
             prefs[KEY_HA_URL] = next.homeAssistantUrl.trim()
             prefs[KEY_MCP_URL] = next.customMcpUrl.trim()
             prefs[KEY_ONBOARDED] = next.onboarded
@@ -124,6 +130,9 @@ class SettingsRepository(private val context: Context) {
         private val KEY_LOCK_OVERLAY = booleanPreferencesKey("allow_lock_screen_overlay")
         private val KEY_LOCK_SENSITIVE = booleanPreferencesKey("allow_lock_screen_sensitive")
         private val KEY_USE_MEMORY = booleanPreferencesKey("use_saved_memory")
+        private val KEY_FLOATING_BUBBLE = booleanPreferencesKey("floating_bubble_enabled")
+        private val KEY_AUTO_START_VOICE = booleanPreferencesKey("auto_start_voice_on_shortcut")
+        private val KEY_AUTO_ANNOUNCE = stringPreferencesKey("auto_announce_notifications")
         private val KEY_HA_URL = stringPreferencesKey("home_assistant_url")
         private val KEY_MCP_URL = stringPreferencesKey("custom_mcp_url")
         private val KEY_ONBOARDED = booleanPreferencesKey("onboarded")

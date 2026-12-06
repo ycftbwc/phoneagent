@@ -48,6 +48,7 @@ class ToolRegistry(
     webToolsHelper: WebToolsHelper = WebToolsHelper(client = httpClient),
     liveScreenFrameSink: ((ByteArray) -> Boolean)? = null,
     visionScreenAnalyzer: (suspend (ByteArray, String) -> String?)? = null,
+    var onCloseAssistant: ((String) -> Unit)? = null,
 ) : AgentToolDispatcher {
 
     private val tools = AssistantTools(
@@ -81,6 +82,14 @@ class ToolRegistry(
         httpClient = httpClient,
         settingsRepository = settingsRepository,
         readAloudManager = readAloudManager,
+        settingsProvider = settingsProvider,
+    )
+
+    private val siriParityTools = SiriParityTools(
+        context = appContext.applicationContext,
+        baseTools = tools,
+        commandExecutor = commandExecutor,
+        permissionBroker = permissionBroker,
         settingsProvider = settingsProvider,
     )
 
@@ -261,7 +270,7 @@ class ToolRegistry(
         ),
         ToolDeclarationSpec(
             name = "see_screen",
-            description = "Capture a fresh screenshot of the user's screen and send it visually to Gemini Live (or analyze it visually in chat), falling back to UI hierarchy.",
+            description = "Capture a fresh screenshot of the user's screen and send it visually to Gemini Live (or analyze it visually in chat), along with compact multi-window clickable UI nodes and displayWidthPx/displayHeightPx pixel dimensions. Falls back to UI hierarchy if capture is unavailable.",
             parametersSchema = schema(
                 properties = mapOf(
                     "question" to prop("string", "Optional specific question about what is on the screen"),
@@ -270,20 +279,25 @@ class ToolRegistry(
         ),
         ToolDeclarationSpec(
             name = "get_screen_ui",
-            description = "Inspect the current screen UI hierarchy and visible elements.",
+            description = "Inspect the current multi-window screen UI hierarchy (including dialogs, popups, and keyboards) via Accessibility or uiautomator, returning exact centerX/centerY pixel coordinates, bounds, viewId, text, contentDescription, and displayWidthPx/displayHeightPx.",
             parametersSchema = schema(),
         ),
         ToolDeclarationSpec(
             name = "ui_interact",
-            description = "Interact with the screen UI (tap, swipe, back, home, recents, notifications, input_text).",
+            description = "Interact with the screen UI using semantic selectors (click_text, click_id, input_text with target_hint) or exact coordinates, plus gestures and system navigation. Mutating actions return postActionUiNodes for immediate post-action verification. Prefer click_text/click_id or exact centerX/centerY from get_screen_ui/see_screen; only use visual estimates when normalized=true (0..1000 grid).",
             parametersSchema = schema(
                 properties = mapOf(
-                    "action" to prop("string", "Action: tap, swipe, back, home, recents, notifications, input_text"),
-                    "x" to prop("number", "X coordinate for tap or swipe start"),
-                    "y" to prop("number", "Y coordinate for tap or swipe start"),
+                    "action" to prop("string", "Action: click_text, click_id, tap, long_click, swipe, scroll_down, scroll_up, input_text, keyevent, back, home, recents, notifications"),
+                    "x" to prop("number", "X coordinate for tap, long_click, or swipe start (pixels, or 0..1000 if normalized=true)"),
+                    "y" to prop("number", "Y coordinate for tap, long_click, or swipe start (pixels, or 0..1000 if normalized=true)"),
                     "x2" to prop("number", "End X coordinate for swipe"),
                     "y2" to prop("number", "End Y coordinate for swipe"),
-                    "text" to prop("string", "Text to input when action is input_text"),
+                    "text" to prop("string", "Target text/contentDescription for click_text/long_click, or text to type for input_text"),
+                    "view_id" to prop("string", "Android resource viewId (e.g. 'com.app:id/btn' or 'btn') for click_id/click_text/tap"),
+                    "target_hint" to prop("string", "Optional hint (label, placeholder, or viewId) to focus the target field before input_text"),
+                    "match_index" to prop("integer", "Zero-based index when multiple UI nodes match text/view_id (default 0)"),
+                    "normalized" to prop("boolean", "Set true if x/y/x2/y2 are on a 0..1000 normalized grid instead of raw screen pixels (default false)"),
+                    "key_code" to prop("integer", "Android KeyEvent keyCode when action is keyevent (e.g. 66 for ENTER, 4 for BACK)"),
                 ),
                 required = listOf("action"),
             ),
@@ -752,6 +766,110 @@ class ToolRegistry(
             ),
         ),
         ToolDeclarationSpec(
+            name = "close_assistant",
+            description = "Stop listening, close the voice assistant session, and/or dismiss the assistant overlay when the user asks to stop, close, or says goodbye.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "mode" to prop("string", "Shutdown scope: voice, overlay, or all (default all)"),
+                ),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "world_clock",
+            description = "Get the current local time in any city or IANA time zone, optionally comparing the hour difference with another zone.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "city_or_zone" to prop("string", "City name or IANA zone ID (e.g. 'Tokyo', 'London', 'America/New_York')"),
+                    "compare_with_zone" to prop("string", "Optional second city or zone ID to compare time difference"),
+                ),
+                required = listOf("city_or_zone"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "stopwatch",
+            description = "Control the built-in stopwatch (start, lap, stop, reset, or check status).",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "Stopwatch action: start, lap, stop, reset, or status"),
+                ),
+                required = listOf("action"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "sleep_timer",
+            description = "Set, cancel, or check a sleep timer that pauses media playback and dims screen brightness when it expires.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "Sleep timer action: start, cancel, or status"),
+                    "minutes" to prop("integer", "Duration in minutes (1-720, default 30) when action is start"),
+                ),
+                required = listOf("action"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "flashlight_brightness",
+            description = "Set flashlight/torch brightness level from 0% (off) to 100% (max), using variable torch strength on supported devices.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "level_percent" to prop("integer", "Flashlight brightness percentage (0-100)"),
+                ),
+                required = listOf("level_percent"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "focus_profile",
+            description = "Apply a device Focus profile (work, sleep, driving, gaming, or normal) adjusting DND, ringer, and brightness.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "profile" to prop("string", "Focus profile: work, sleep, driving, gaming, or normal"),
+                ),
+                required = listOf("profile"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "call_audio_route",
+            description = "Route active call audio to speakerphone, Bluetooth headset, or phone earpiece.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "route" to prop("string", "Audio route: speaker, bluetooth, or earpiece"),
+                ),
+                required = listOf("route"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "screen_record",
+            description = "Start or stop screen recording (via Shizuku/Root screenrecord).",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "Action: start or stop"),
+                    "duration_sec" to prop("integer", "Optional recording duration in seconds (default 30)"),
+                ),
+                required = listOf("action"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "spell_nato",
+            description = "Spell out text, codes, or confirmation IDs in NATO phonetic alphabet (Alpha, Bravo, Charlie...).",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "text" to prop("string", "Text or code to spell in NATO phonetic alphabet"),
+                ),
+                required = listOf("text"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "emergency_check_in",
+            description = "Prepare an emergency check-in message for a contact with optional GPS coordinates and Google Maps link (never auto-sends without confirmation).",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "contact" to prop("string", "Recipient contact name or phone number"),
+                    "message" to prop("string", "Optional custom check-in message"),
+                    "include_gps" to prop("boolean", "Include last known GPS location link (default true)"),
+                ),
+                required = listOf("contact"),
+            ),
+        ),
+        ToolDeclarationSpec(
             name = "run_shell",
             description = "Execute a shell command via Shizuku or Root.",
             parametersSchema = schema(
@@ -937,6 +1055,11 @@ class ToolRegistry(
                 x2 = args.float("x2"),
                 y2 = args.float("y2"),
                 text = args.str("text"),
+                viewId = args.str("view_id"),
+                targetHint = args.str("target_hint"),
+                matchIndex = args.int("match_index") ?: 0,
+                normalized = args.bool("normalized") ?: false,
+                keyCode = args.int("key_code"),
             )
             "toggle_connectivity" -> tools.toggleConnectivity(
                 target = args.str("target").orEmpty(),
@@ -1132,6 +1255,51 @@ class ToolRegistry(
                 extrasJson = args.str("extras_json"),
                 dataUri = args.str("data_uri"),
                 action = args.str("action"),
+            )
+            "close_assistant" -> {
+                val mode = args.str("mode")?.trim()?.lowercase()?.ifBlank { "all" } ?: "all"
+                onCloseAssistant?.invoke(mode)
+                ToolExecutionResult(
+                    ok = true,
+                    output = buildJsonObject {
+                        put("mode", mode)
+                        put("closing", true)
+                    },
+                    displaySummary = "Closing assistant ($mode)...",
+                    usedBackend = "Native",
+                )
+            }
+            "world_clock" -> SiriParityTools.worldClock(
+                cityOrZone = args.str("city_or_zone").orEmpty(),
+                compareWithZone = args.str("compare_with_zone"),
+            )
+            "stopwatch" -> SiriParityTools.stopwatch(
+                action = args.str("action") ?: "status",
+            )
+            "sleep_timer" -> siriParityTools.sleepTimer(
+                action = args.str("action") ?: "status",
+                minutes = args.int("minutes"),
+            )
+            "flashlight_brightness" -> siriParityTools.setFlashlightBrightness(
+                levelPercent = args.int("level_percent") ?: 100,
+            )
+            "focus_profile" -> siriParityTools.applyFocusProfile(
+                profile = args.str("profile") ?: "normal",
+            )
+            "call_audio_route" -> siriParityTools.setCallAudioRoute(
+                route = args.str("route") ?: "speaker",
+            )
+            "screen_record" -> siriParityTools.screenRecord(
+                action = args.str("action") ?: "start",
+                durationSec = args.int("duration_sec") ?: 30,
+            )
+            "spell_nato" -> siriParityTools.spellAndPronounce(
+                text = args.str("text").orEmpty(),
+            )
+            "emergency_check_in" -> siriParityTools.emergencyCheckIn(
+                contact = args.str("contact").orEmpty(),
+                message = args.str("message"),
+                includeGps = args.bool("include_gps") ?: true,
             )
             "run_shell" -> tools.runShell(
                 command = args.str("command").orEmpty(),

@@ -1,6 +1,8 @@
 package dev.phoneagent.app.voice
 
 import android.content.Context
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -58,11 +60,7 @@ class SpeechReadAloudManager(context: Context) {
     }
 
     fun speak(messageId: String, text: String, speechRate: Float = 1.0f) {
-        val clean = text
-            .replace(Regex("""```[\s\S]*?```"""), " code block ")
-            .replace(Regex("""[*_`#>\[\]()]"""), " ")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
+        val clean = sanitizeSpeechText(text)
         if (clean.isEmpty()) return
 
         if (_speakingMessageId.value == messageId) {
@@ -77,6 +75,34 @@ class SpeechReadAloudManager(context: Context) {
         }
     }
 
+    fun enqueueAnnouncement(text: String, respectCallState: Boolean = true) {
+        val clean = sanitizeSpeechText(text)
+        if (clean.isEmpty()) return
+
+        if (respectCallState) {
+            val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            val mode = audioManager?.mode
+            if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION) {
+                return
+            }
+        }
+
+        val utteranceId = "announce_${System.currentTimeMillis()}"
+        ensureInit { engine ->
+            engine.setSpeechRate(1.0f)
+            engine.speak(clean.take(3900), TextToSpeech.QUEUE_ADD, null, utteranceId)
+        }
+    }
+
+    fun isHeadphonesOrBluetoothConnected(): Boolean =
+        isHeadphonesOrBluetoothConnected(appContext)
+
+    private fun sanitizeSpeechText(text: String): String = text
+        .replace(Regex("""```[\s\S]*?```"""), " code block ")
+        .replace(Regex("""[*_`#>\[\]()]"""), " ")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+
     fun stop() {
         _speakingMessageId.value = null
         runCatching { tts?.stop() }
@@ -87,5 +113,24 @@ class SpeechReadAloudManager(context: Context) {
         runCatching { tts?.shutdown() }
         tts = null
         ready = false
+    }
+
+    companion object {
+        fun isHeadphonesOrBluetoothConnected(context: Context): Boolean {
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                ?: return false
+            val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            return outputs.any { device ->
+                when (device.type) {
+                    AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                    AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                    AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                    AudioDeviceInfo.TYPE_BLE_HEADSET,
+                    AudioDeviceInfo.TYPE_USB_HEADSET -> true
+                    else -> false
+                }
+            }
+        }
     }
 }

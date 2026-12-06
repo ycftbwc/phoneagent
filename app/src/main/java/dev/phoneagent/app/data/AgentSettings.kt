@@ -35,6 +35,12 @@ enum class VoiceOutputRoute(val label: String) {
     SPEAKER("Speakerphone"),
 }
 
+enum class AutoAnnounceMode(val label: String) {
+    OFF("Off"),
+    HEADPHONES_ONLY("Headphones & Bluetooth"),
+    ALWAYS("Always announce"),
+}
+
 @Serializable
 data class AgentSettings(
     val textModel: String = DEFAULT_TEXT_MODEL,
@@ -54,6 +60,9 @@ data class AgentSettings(
     val allowLockScreenOverlay: Boolean = false,
     val allowLockScreenSensitive: Boolean = false,
     val useSavedMemory: Boolean = true,
+    val floatingBubbleEnabled: Boolean = false,
+    val autoStartVoiceOnShortcut: Boolean = true,
+    val autoAnnounceNotifications: AutoAnnounceMode = AutoAnnounceMode.OFF,
     val homeAssistantUrl: String = "",
     val customMcpUrl: String = "",
     val onboarded: Boolean = false,

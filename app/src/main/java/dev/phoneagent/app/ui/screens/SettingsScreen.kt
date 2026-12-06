@@ -70,11 +70,13 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import dev.phoneagent.app.data.AgentSettings
+import dev.phoneagent.app.data.AutoAnnounceMode
 import dev.phoneagent.app.data.PrivilegePreference
 import dev.phoneagent.app.data.SecurityMode
 import dev.phoneagent.app.data.VoiceInputMode
 import dev.phoneagent.app.data.VoiceOutputRoute
 import dev.phoneagent.app.privilege.PrivilegeSnapshot
+import dev.phoneagent.app.service.FloatingAssistService
 import dev.phoneagent.app.tools.PermissionStatusSummary
 import dev.phoneagent.app.ui.AssistantUiState
 import dev.phoneagent.app.ui.theme.CyanAccent
@@ -123,6 +125,7 @@ fun SettingsScreen(
     onUpdateLockScreenAndMemory: (Boolean, Boolean, Boolean) -> Unit,
     hasHomeAssistantToken: Boolean,
     onSaveSmartHomeAndMcp: (String, String, String, String) -> Unit,
+    onUpdateV06Controls: (Boolean, Boolean, AutoAnnounceMode) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -736,7 +739,63 @@ fun SettingsScreen(
             )
         }
 
-        // 6. Lock Screen & Personal Memory
+        // 6. Lock Screen, Quick Launch, Floating Pill & Siri Controls
+        SettingsCard(title = "Quick Voice, Pill & Siri Controls", icon = Icons.Rounded.RecordVoiceOver) {
+            SettingsSwitchRow(
+                title = "Floating 1-Tap Mic Pill",
+                subtitle = "Draggable edge button to start/stop Voice Live from anywhere in 1 click",
+                checked = settings.floatingBubbleEnabled,
+                onCheckedChange = { enable ->
+                    if (enable && !FloatingAssistService.hasOverlayPermission(context)) {
+                        runCatching {
+                            context.startActivity(
+                                FloatingAssistService.overlayPermissionIntent(context)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                    } else {
+                        if (enable) FloatingAssistService.start(context) else FloatingAssistService.stop(context)
+                        onUpdateV06Controls(
+                            enable,
+                            settings.autoStartVoiceOnShortcut,
+                            settings.autoAnnounceNotifications,
+                        )
+                    }
+                },
+            )
+            SettingsSwitchRow(
+                title = "Auto-Start Voice on Shortcut / Tile",
+                subtitle = "Immediately open mic listening when launched from Home shortcut or QS Tile",
+                checked = settings.autoStartVoiceOnShortcut,
+                onCheckedChange = { checked ->
+                    onUpdateV06Controls(
+                        settings.floatingBubbleEnabled,
+                        checked,
+                        settings.autoAnnounceNotifications,
+                    )
+                },
+            )
+            Text(
+                text = "Announce Notifications Aloud (Siri-style)",
+                style = MaterialTheme.typography.labelMedium,
+                color = TextSecondary,
+            )
+            AutoAnnounceMode.entries.forEach { mode ->
+                RadioRow(
+                    label = mode.label,
+                    selected = settings.autoAnnounceNotifications == mode,
+                    onClick = {
+                        onUpdateV06Controls(
+                            settings.floatingBubbleEnabled,
+                            settings.autoStartVoiceOnShortcut,
+                            mode,
+                        )
+                    },
+                )
+            }
+        }
+
+        // 7. Lock Screen & Personal Memory
         SettingsCard(title = "Lock Screen & Memory", icon = Icons.Rounded.Lock) {
             SettingsSwitchRow(
                 title = "Show Overlay on Lock Screen",

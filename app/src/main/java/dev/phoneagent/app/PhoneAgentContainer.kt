@@ -170,4 +170,10 @@ class PhoneAgentContainer(context: Context) {
         memoryStore = memoryStore,
         chatHistoryStore = chatHistoryStore,
     )
+
+    init {
+        toolRegistry.onCloseAssistant = { mode ->
+            voiceController.requestSelfShutdown(mode)
+        }
+    }
 }
