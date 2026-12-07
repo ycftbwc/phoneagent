@@ -850,14 +850,25 @@ class PersonalContextAndOrganizerTools(
             }
         }
 
+        private fun containsKeyword(text: String, keywords: List<String>): Boolean {
+            return keywords.any { kw ->
+                val pattern = if (kw.length <= 3) {
+                    """(?:^|[^\p{L}\p{N}])${Regex.escape(kw)}(?:[^\p{L}\p{N}]|$)"""
+                } else {
+                    """(?:^|[^\p{L}\p{N}])${Regex.escape(kw)}"""
+                }
+                Regex(pattern).containsMatchIn(text)
+            }
+        }
+
         fun categorizeReminderText(title: String): String {
             val lower = title.trim().lowercase(Locale.ROOT)
             return when {
-                listOf("buy", "milk", "grocery", "market", "al", "ekmek", "alışveriş").any { lower.contains(it) } -> "shopping"
-                listOf("pay", "bill", "invoice", "bank", "tax", "fatura", "öde").any { lower.contains(it) } -> "finance"
-                listOf("doctor", "dentist", "pill", "medicine", "gym", "randevu", "ilaç").any { lower.contains(it) } -> "health"
-                listOf("meeting", "email", "report", "submit", "deadline", "toplantı", "sunum").any { lower.contains(it) } -> "work"
-                listOf("call", "text", "mom", "dad", "ara", "annem", "babam").any { lower.contains(it) } -> "people"
+                containsKeyword(lower, listOf("buy", "milk", "grocery", "groceries", "market", "al", "ekmek", "alışveriş")) -> "shopping"
+                containsKeyword(lower, listOf("pay", "bill", "invoice", "bank", "tax", "fatura", "öde")) -> "finance"
+                containsKeyword(lower, listOf("doctor", "dentist", "pill", "medicine", "gym", "randevu", "ilaç")) -> "health"
+                containsKeyword(lower, listOf("meeting", "email", "report", "submit", "deadline", "toplantı", "sunum")) -> "work"
+                containsKeyword(lower, listOf("call", "text", "mom", "dad", "ara", "annem", "babam")) -> "people"
                 else -> "general"
             }
         }
