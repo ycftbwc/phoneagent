@@ -304,7 +304,7 @@ class WritingAndSafariAiTools(
 
     private suspend fun handleJournalPrompt(text: String): ToolExecutionResult {
         val recentNotes = memoryStore.listNotes().take(3).map { it.title }
-        val savedMemories = memoryStore.listSavedMemories().take(3).map { it.content }
+        val savedMemories = memoryStore.listSavedMemories().take(3).map { it.fact }
 
         val offlinePrompt = buildString {
             append("Reflection prompt: ")

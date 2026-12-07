@@ -18,6 +18,7 @@ import dev.phoneagent.app.service.PhoneAgentAccessibilityService
 import dev.phoneagent.app.service.PhoneAgentNotificationListener
 import dev.phoneagent.app.voice.SpeechReadAloudManager
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -201,7 +202,7 @@ class NotificationIntelAndProactiveTools(
                                 put("text", item.snapshot.text.take(240))
                                 put("category", item.category.name)
                                 put("score", item.score)
-                                put("reasons", buildJsonArray { item.reasons.forEach { put(it) } })
+                                put("reasons", buildJsonArray { item.reasons.forEach { add(JsonPrimitive(it)) } })
                                 put("postTimeMs", item.snapshot.postTimeMs)
                             }
                         )
@@ -506,10 +507,10 @@ class NotificationIntelAndProactiveTools(
             put("mode", normalizedMode)
             put("mapsUrl", mapsUrl)
             if (avoidFlags.isNotEmpty()) {
-                put("avoid", buildJsonArray { avoidFlags.forEach { put(it) } })
+                put("avoid", buildJsonArray { avoidFlags.forEach { add(JsonPrimitive(it)) } })
             }
             if (stops.isNotEmpty()) {
-                put("stops", buildJsonArray { stops.forEach { put(it) } })
+                put("stops", buildJsonArray { stops.forEach { add(JsonPrimitive(it)) } })
             }
             if (etaMessage != null) {
                 put("shareEtaMessage", etaMessage)
@@ -643,7 +644,7 @@ class NotificationIntelAndProactiveTools(
                 put("action", normalized)
                 put("cleanedText", cleaned)
                 put("prose", prose)
-                put("bullets", buildJsonArray { bullets.forEach { put(it) } })
+                put("bullets", buildJsonArray { bullets.forEach { add(JsonPrimitive(it)) } })
                 put("speaking", shouldSpeak)
                 put("speechRate", speakRate)
             },
