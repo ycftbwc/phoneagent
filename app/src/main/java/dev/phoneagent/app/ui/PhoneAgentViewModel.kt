@@ -15,6 +15,7 @@ import dev.phoneagent.app.data.PrivilegePreference
 import dev.phoneagent.app.data.SavedChatMessage
 import dev.phoneagent.app.data.SavedToolTrace
 import dev.phoneagent.app.data.SecurityMode
+import dev.phoneagent.app.data.SiriPauseTime
 import dev.phoneagent.app.data.VoiceInputMode
 import dev.phoneagent.app.data.VoiceOutputRoute
 import dev.phoneagent.app.gemini.ChatMessage
@@ -281,6 +282,18 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
 
+        val matchedShortcut = if (attachments.isEmpty()) {
+            container.memoryStore.matchVocalShortcut(trimmed)
+        } else {
+            null
+        }
+        val effectivePrompt = when (matchedShortcut?.actionType) {
+            null -> trimmed
+            "launch_app" -> "Execute Vocal Shortcut '${matchedShortcut.phrase}': open the app '${matchedShortcut.target}' using launch_app."
+            "launch_activity" -> "Execute Vocal Shortcut '${matchedShortcut.phrase}': launch activity '${matchedShortcut.target}' using launch_app_activity."
+            else -> "[Vocal Shortcut '${matchedShortcut.phrase}'] ${matchedShortcut.target}"
+        }
+
         val attachmentHeader = if (attachments.isNotEmpty()) {
             val labels = attachments.joinToString(", ") { att ->
                 att.fileName.ifBlank { att.mimeType }
@@ -316,7 +329,7 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
                 val result = container.textAgent.runTurn(
                     apiKey = apiKey,
                     model = activeSettings.textModel,
-                    userMessage = trimmed,
+                    userMessage = effectivePrompt,
                     history = historySnapshot,
                     systemInstruction = systemInstruction,
                     thinkingLevel = activeSettings.textThinkingLevel,
@@ -369,7 +382,7 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun toggleSpeakMessage(messageId: String, text: String) {
-        container.readAloudManager.speak(messageId, text)
+        container.readAloudManager.speak(messageId, text, speechRate = settings.value.speakRateMultiplier)
     }
 
     fun stopSpeaking() {
@@ -666,6 +679,133 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun updateSiriParitySettings(
+        siriPauseTime: SiriPauseTime,
+        speakRateMultiplier: Float,
+        alwaysShowRequest: Boolean,
+        silentResponsesOnly: Boolean,
+        autoSendMessages: Boolean,
+        reduceInterruptionsMode: Boolean,
+        excludedApps: Set<String>,
+    ) {
+        viewModelScope.launch {
+            container.settingsRepository.update {
+                val updated = it.copy(
+                    siriPauseTime = siriPauseTime,
+                    speakRateMultiplier = speakRateMultiplier.coerceIn(0.6f, 2.0f),
+                    alwaysShowRequest = alwaysShowRequest,
+                    silentResponsesOnly = silentResponsesOnly,
+                    autoSendMessages = autoSendMessages,
+                    reduceInterruptionsMode = reduceInterruptionsMode,
+                    excludedApps = excludedApps,
+                )
+                container.voiceController.syncAudioOptions(updated)
+                updated
+            }
+        }
+    }
+
+    fun updateMyCardProfile(
+        displayName: String,
+        pronunciation: String,
+        homeAddress: String,
+        workAddress: String,
+        schoolAddress: String,
+        emergencyContact: String,
+    ) {
+        container.memoryStore.updateUserProfile {
+            it.copy(
+                displayName = displayName,
+                pronunciation = pronunciation,
+                homeAddress = homeAddress,
+                workAddress = workAddress,
+                schoolAddress = schoolAddress,
+                emergencyContact = emergencyContact,
+            )
+        }
+    }
+
+    fun setMyCardRelationship(relation: String, contactName: String) {
+        container.memoryStore.setRelationship(relation, contactName)
+    }
+
+    fun removeMyCardRelationship(relation: String) {
+        container.memoryStore.removeRelationship(relation)
+    }
+
+    fun saveVocalShortcut(phrase: String, actionType: String, target: String) {
+        container.memoryStore.saveVocalShortcut(phrase, actionType, target)
+    }
+
+    fun deleteVocalShortcut(id: String) {
+        container.memoryStore.deleteVocalShortcut(id)
+    }
+
+    fun saveWebMonitor(title: String, url: String, keyword: String) {
+        container.memoryStore.saveWebMonitor(title, url, keyword)
+    }
+
+    fun deleteWebMonitor(id: String) {
+        container.memoryStore.deleteWebMonitor(id)
+    }
+
+    fun checkWebMonitorsNow(onDone: (String) -> Unit) {
+        viewModelScope.launch {
+            val res = container.toolRegistry.executeTool(
+                ToolCallInput(
+                    id = "wm_${System.currentTimeMillis()}",
+                    name = "safari_ai_tools",
+                    args = buildJsonObject { put("action", "notify_check") },
+                ),
+            )
+            onDone(res.displaySummary)
+        }
+    }
+
+    fun runNamedTimerAction(
+        action: String,
+        label: String,
+        minutes: Int? = null,
+        onDone: ((String) -> Unit)? = null,
+    ) {
+        viewModelScope.launch {
+            val res = container.toolRegistry.executeTool(
+                ToolCallInput(
+                    id = "tm_${System.currentTimeMillis()}",
+                    name = "manage_multi_timers",
+                    args = buildJsonObject {
+                        put("action", action)
+                        put("label", label)
+                        if (minutes != null) put("minutes", minutes)
+                    },
+                ),
+            )
+            onDone?.invoke(res.displaySummary)
+        }
+    }
+
+    fun runParkedCarAction(
+        action: String,
+        note: String? = null,
+        floor: String? = null,
+        onDone: ((String) -> Unit)? = null,
+    ) {
+        viewModelScope.launch {
+            val res = container.toolRegistry.executeTool(
+                ToolCallInput(
+                    id = "car_${System.currentTimeMillis()}",
+                    name = "manage_parked_car",
+                    args = buildJsonObject {
+                        put("action", action)
+                        if (!note.isNullOrBlank()) put("note", note)
+                        if (!floor.isNullOrBlank()) put("floor", floor)
+                    },
+                ),
+            )
+            onDone?.invoke(res.displaySummary)
+        }
+    }
+
     fun updateSmartHomeAndMcp(
         homeAssistantUrl: String,
         homeAssistantToken: String,
@@ -711,11 +851,29 @@ class PhoneAgentViewModel(application: Application) : AndroidViewModel(applicati
         if (memoryBlock.isNotBlank()) {
             appendLine(memoryBlock)
         }
+        val profile = container.memoryStore.getUserProfile()
+        if (profile.displayName.isNotBlank() || profile.homeAddress.isNotBlank() || profile.workAddress.isNotBlank() || profile.relationships.isNotEmpty()) {
+            append("My Card: ")
+            val parts = mutableListOf<String>()
+            if (profile.displayName.isNotBlank()) parts += "Name=${profile.displayName}"
+            if (profile.homeAddress.isNotBlank()) parts += "Home=${profile.homeAddress}"
+            if (profile.workAddress.isNotBlank()) parts += "Work=${profile.workAddress}"
+            if (profile.relationships.isNotEmpty()) {
+                parts += "Relations=${profile.relationships.entries.joinToString(", ") { "${it.key}->${it.value}" }}"
+            }
+            appendLine(parts.joinToString(" | "))
+        }
+        if (settings.silentResponsesOnly) {
+            appendLine("Silent Responses Mode: Keep responses concise and text-focused unless audio is explicitly requested.")
+        }
+        if (settings.excludedApps.isNotEmpty()) {
+            appendLine("Privacy Excluded Apps (${settings.excludedApps.size}): ${settings.excludedApps.joinToString(", ")} — do not inspect their screens or notifications.")
+        }
         if (!settings.translateLanguage.equals("off", ignoreCase = true) && settings.translateLanguage.isNotBlank()) {
             appendLine("Translation Preference: Respond in or translate as requested for ${settings.translateLanguage}.")
         }
         appendLine("The user may be commuting (on a bus, metro, or walking), so keep answers concise, scannable, and action-oriented.")
-        appendLine("Use dedicated free tools before run_shell: web_search, deep_research, read_webpage, get_weather, get_location, search_places, youtube_info, news_briefing, dictionary_lookup, calculate_and_convert, random_utility, world_clock, stopwatch, sleep_timer, flashlight_brightness, focus_profile, call_audio_route, screen_record, spell_nato, emergency_check_in, close_assistant, volume_control, set_ringer_mode, media_control, play_media, get_now_playing, launch_song_search, set_brightness, set_dnd, set_flashlight, set_battery_saver, set_alarm, set_timer, manage_clock, list_apps, launch_app, list_app_activities, launch_app_activity, open_url, navigate_to, search_contacts, query_calendar, add_calendar_event, manage_calendar, manage_notes, manage_reminders, manage_routines, manage_saved_info, manage_gems, manage_scheduled_actions, create_canvas, search_past_chats, place_call, phone_call_action, send_sms, send_app_message, read_notifications, reply_to_notification, dismiss_notification, search_device_photos, clipboard_control, open_camera, take_screenshot, see_screen, get_screen_ui, ui_interact, toggle_connectivity, toggle_system_setting, open_settings, find_my_phone, get_device_diagnostics, smart_home_control, custom_mcp_call, speak_aloud, device_power.")
+        appendLine("Use dedicated free tools before run_shell: web_search, deep_research, read_webpage, get_weather, get_location, search_places, youtube_info, news_briefing, dictionary_lookup, calculate_and_convert, random_utility, world_clock, stopwatch, sleep_timer, flashlight_brightness, focus_profile, call_audio_route, screen_record, spell_nato, emergency_check_in, close_assistant, writing_tools, safari_ai_tools, manage_my_card, manage_excluded_apps, search_personal_context, get_call_context, organize_reminders_calendar, notification_intelligence, manage_parked_car, navigate_with_options, accessibility_reader, manage_multi_timers, set_repeating_alarm, manage_vocal_shortcuts, device_help, extended_system_control, volume_control, set_ringer_mode, media_control, play_media, get_now_playing, launch_song_search, set_brightness, set_dnd, set_flashlight, set_battery_saver, set_alarm, set_timer, manage_clock, list_apps, launch_app, list_app_activities, launch_app_activity, open_url, navigate_to, search_contacts, query_calendar, add_calendar_event, manage_calendar, manage_notes, manage_reminders, manage_routines, manage_saved_info, manage_gems, manage_scheduled_actions, create_canvas, search_past_chats, place_call, phone_call_action, send_sms, send_app_message, read_notifications, reply_to_notification, dismiss_notification, search_device_photos, clipboard_control, open_camera, take_screenshot, see_screen, get_screen_ui, ui_interact, toggle_connectivity, toggle_system_setting, open_settings, find_my_phone, get_device_diagnostics, smart_home_control, custom_mcp_call, speak_aloud, device_power.")
         appendLine("Screen reading & accurate clicking rules: you have multiple inspection ways — call see_screen (combined visual reading + multi-window UI nodes + display pixel size) OR get_screen_ui (multi-window clickable/editable/scrollable nodes with exact centerX/centerY and uiautomator fallback). When clicking/typing ('click this then click that'), ALWAYS prefer semantic ui_interact(action=\"click_text\", text=...) / click_id / input_text(target_hint=...) / scroll_down / scroll_up, or pass exact centerX/centerY from get_screen_ui/postActionUiNodes rather than guessing coordinates (or pass normalized=true for 0..1000 coords).")
         appendLine("When the user says to close/hide/shut down the assistant or stop voice mode, call close_assistant.")
         appendLine("When creating long reports, HTML mini-apps, slide outlines, or code files, consider saving them to Canvas via create_canvas so the user can edit, preview, and export them.")

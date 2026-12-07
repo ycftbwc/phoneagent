@@ -111,6 +111,7 @@ class VoiceSessionController(
             inputMode = settings.voiceInputMode,
             outputRoute = settings.voiceOutputRoute,
             busNoiseGuard = settings.busNoiseGuard,
+            vadHangoverMs = settings.siriPauseTime.hangoverMs,
         )
         audioEngine.setMuted(false)
 
@@ -213,6 +214,7 @@ class VoiceSessionController(
             inputMode = settings.voiceInputMode,
             outputRoute = settings.voiceOutputRoute,
             busNoiseGuard = settings.busNoiseGuard,
+            vadHangoverMs = settings.siriPauseTime.hangoverMs,
         )
     }
 
@@ -538,7 +540,11 @@ class VoiceSessionController(
         if (settings.guidedVisionEnabled) {
             appendLine("Guided Vision Active: Whenever viewing camera or screen frames, give clear audio cues, read labels verbatim, describe objects/colors, and help frame the camera.")
         }
-        appendLine("Use your declared tools whenever asked to check device info, weather, free live web search, deep research, places, news/crypto/stocks, YouTube info, dictionary, math/units/currency conversions, world clock, stopwatch, sleep timer, flashlight brightness levels, focus profiles (work/sleep/driving/gaming), call audio routing (speaker/bluetooth/earpiece), screen recording, NATO spelling/pronunciation, emergency check-in drafts, random tools, notes/lists, reminders, scheduled AI actions, Canvas, routines, Gems, saved info, past chat search, navigation, music playback/now-playing, messaging apps, inline notification replies, camera, alarms/timers, listing/launching app activities (Activity Launcher), system toggles, opening settings, finding phone, Smart Home, or shell commands.")
+        val profile = memoryStore.getUserProfile()
+        if (profile.displayName.isNotBlank() || profile.relationships.isNotEmpty()) {
+            appendLine("My Card: name=${profile.displayName}, home=${profile.homeAddress}, work=${profile.workAddress}, relationships=${profile.relationships}")
+        }
+        appendLine("Use your declared tools whenever asked to check device info, weather, free live web search, deep research, places, news/crypto/stocks, YouTube info, dictionary, math/units/currency conversions, world clock, stopwatch, simultaneous named timers (manage_multi_timers), repeating weekday alarms (set_repeating_alarm), sleep timer, flashlight brightness levels, focus profiles (work/sleep/driving/gaming), call audio routing, screen recording, NATO spelling, emergency check-in drafts, Writing Tools & Smart Reply & Journal prompts (writing_tools), Safari AI summarize/tab-grouping/Notify-Me web monitor/userscripts (safari_ai_tools), My Card & relationships (manage_my_card), Excluded Apps privacy (manage_excluded_apps), unified Personal Context search (search_personal_context), Call Context confirmations (get_call_context), smart reminders/grocery aisles/NL events/conflicts/filenames (organize_reminders_calendar), Notification Intelligence/priority/OTP/order-tracking/Reduce-Interruptions (notification_intelligence), Parked Car locator (manage_parked_car), advanced avoid-tolls/multi-stop/ETA navigation (navigate_with_options), Accessibility Reader (accessibility_reader), Vocal Shortcuts (manage_vocal_shortcuts), offline Device Help (device_help), extended settings toggles (extended_system_control), or shell commands.")
         appendLine("Screen awareness & exact clicking rules:")
         appendLine("- You have multiple ways to read the phone screen: call `see_screen` for BOTH visual vision reading (or Live frame) AND the multi-window clickable UI nodes map + display resolution, OR call `get_screen_ui` for fast full multi-window Accessibility/uiautomator nodes (`centerX`, `centerY`, bounds, `clickable`, `editable`, `scrollable`).")
         appendLine("- For clicking/typing multi-step workflows ('click this then click that'), ALWAYS prefer semantic `ui_interact(action=\"click_text\", text=...)` or `click_id` or `input_text` with `target_hint`, OR pass exact `centerX`/`centerY` returned by `get_screen_ui`/`see_screen`/`postActionUiNodes` — NEVER guess coordinates visually from a screenshot unless passing `normalized=true` on a 0..1000 grid. Always read the returned `postActionUiNodes` before clicking the next button.")

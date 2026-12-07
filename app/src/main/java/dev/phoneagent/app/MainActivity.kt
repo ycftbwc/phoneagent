@@ -202,7 +202,7 @@ private fun PhoneAgentRoot(
                 Intent.ACTION_PROCESS_TEXT -> {
                     val selected = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString().orEmpty()
                     if (selected.isNotBlank()) {
-                        viewModel.stageSharedPrompt("Help me with this selected text:\n\n$selected")
+                        viewModel.stageSharedPrompt("Use writing_tools or help me proofread, rewrite, summarize, or act on this selected text:\n\n$selected")
                         currentTab = AgentTab.CHAT
                     }
                 }
@@ -579,6 +579,26 @@ private fun PhoneAgentRoot(
                         onOpenCanvasDoc = { doc -> viewModel.openCanvasDoc(doc) },
                         onCreateBlankCanvas = { viewModel.openCanvasForText("New Document", "# Untitled\n", "markdown") },
                         onDeleteCanvasDoc = { id -> viewModel.deleteCanvasDoc(id) },
+                        onTimerAction = { action, label, mins, cb ->
+                            viewModel.runNamedTimerAction(action, label, mins, cb)
+                        },
+                        onParkedCarAction = { action, note, floor, cb ->
+                            viewModel.runParkedCarAction(action, note, floor, cb)
+                        },
+                        onSaveVocalShortcut = { phrase, actionType, target ->
+                            viewModel.saveVocalShortcut(phrase, actionType, target)
+                        },
+                        onDeleteVocalShortcut = { id -> viewModel.deleteVocalShortcut(id) },
+                        onSaveWebMonitor = { title, url, keyword ->
+                            viewModel.saveWebMonitor(title, url, keyword)
+                        },
+                        onDeleteWebMonitor = { id -> viewModel.deleteWebMonitor(id) },
+                        onCheckWebMonitorsNow = { cb -> viewModel.checkWebMonitorsNow(cb) },
+                        onUpdateMyCard = { name, pron, home, work, school, emerg ->
+                            viewModel.updateMyCardProfile(name, pron, home, work, school, emerg)
+                        },
+                        onSetRelationship = { rel, target -> viewModel.setMyCardRelationship(rel, target) },
+                        onRemoveRelationship = { rel -> viewModel.removeMyCardRelationship(rel) },
                         modifier = contentModifier,
                     )
 
@@ -634,6 +654,17 @@ private fun PhoneAgentRoot(
                         },
                         onUpdateV06Controls = { bubble, autoVoice, announce ->
                             viewModel.updateV06Controls(bubble, autoVoice, announce)
+                        },
+                        onUpdateSiriParity = { pause, rate, alwaysShow, silentOnly, autoSend, reduceInterrupt, excluded ->
+                            viewModel.updateSiriParitySettings(
+                                siriPauseTime = pause,
+                                speakRateMultiplier = rate,
+                                alwaysShowRequest = alwaysShow,
+                                silentResponsesOnly = silentOnly,
+                                autoSendMessages = autoSend,
+                                reduceInterruptionsMode = reduceInterrupt,
+                                excludedApps = excluded,
+                            )
                         },
                         modifier = contentModifier,
                     )

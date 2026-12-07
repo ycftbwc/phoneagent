@@ -44,6 +44,9 @@ class VoiceAudioEngine(private val context: Context) {
     @Volatile
     private var busNoiseGuard: Boolean = true
 
+    @Volatile
+    private var vadHangoverMs: Long = VAD_HANGOVER_MS
+
     private var captureJob: Job? = null
     private var playbackJob: Job? = null
 
@@ -65,11 +68,13 @@ class VoiceAudioEngine(private val context: Context) {
         inputMode: VoiceInputMode,
         outputRoute: VoiceOutputRoute,
         busNoiseGuard: Boolean,
+        vadHangoverMs: Long = VAD_HANGOVER_MS,
     ) {
         val routeChanged = this.outputRoute != outputRoute
         this.inputMode = inputMode
         this.outputRoute = outputRoute
         this.busNoiseGuard = busNoiseGuard
+        this.vadHangoverMs = vadHangoverMs.coerceIn(450L, 3500L)
         if (running.get() && routeChanged) {
             applyAudioRouting(outputRoute)
         }
@@ -145,7 +150,7 @@ class VoiceAudioEngine(private val context: Context) {
                                 lastSpeechMs = now
                                 true
                             } else {
-                                (now - lastSpeechMs) <= VAD_HANGOVER_MS
+                                (now - lastSpeechMs) <= vadHangoverMs
                             }
                         }
                     }

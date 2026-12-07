@@ -4,7 +4,9 @@ import android.content.Context
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,6 +43,13 @@ class SettingsRepository(private val context: Context) {
         busNoiseGuard = prefs[KEY_BUS_NOISE_GUARD] ?: true,
         interruptLiveResponses = prefs[KEY_INTERRUPT_LIVE] ?: true,
         speakSpeedLabel = prefs[KEY_SPEAK_SPEED] ?: "normal",
+        speakRateMultiplier = prefs[KEY_SPEAK_RATE] ?: 1.0f,
+        siriPauseTime = enumValueOrDefault(prefs[KEY_SIRI_PAUSE_TIME], SiriPauseTime.DEFAULT),
+        alwaysShowRequest = prefs[KEY_ALWAYS_SHOW_REQUEST] ?: true,
+        silentResponsesOnly = prefs[KEY_SILENT_RESPONSES] ?: false,
+        autoSendMessages = prefs[KEY_AUTO_SEND_MESSAGES] ?: false,
+        reduceInterruptionsMode = prefs[KEY_REDUCE_INTERRUPTIONS] ?: false,
+        excludedApps = prefs[KEY_EXCLUDED_APPS] ?: emptySet(),
         translateLanguage = prefs[KEY_TRANSLATE_LANG] ?: "off",
         guidedVisionEnabled = prefs[KEY_GUIDED_VISION] ?: false,
         allowLockScreenOverlay = prefs[KEY_LOCK_OVERLAY] ?: false,
@@ -93,6 +102,13 @@ class SettingsRepository(private val context: Context) {
             prefs[KEY_BUS_NOISE_GUARD] = next.busNoiseGuard
             prefs[KEY_INTERRUPT_LIVE] = next.interruptLiveResponses
             prefs[KEY_SPEAK_SPEED] = next.speakSpeedLabel.ifBlank { "normal" }
+            prefs[KEY_SPEAK_RATE] = next.speakRateMultiplier.coerceIn(0.6f, 2.0f)
+            prefs[KEY_SIRI_PAUSE_TIME] = next.siriPauseTime.name
+            prefs[KEY_ALWAYS_SHOW_REQUEST] = next.alwaysShowRequest
+            prefs[KEY_SILENT_RESPONSES] = next.silentResponsesOnly
+            prefs[KEY_AUTO_SEND_MESSAGES] = next.autoSendMessages
+            prefs[KEY_REDUCE_INTERRUPTIONS] = next.reduceInterruptionsMode
+            prefs[KEY_EXCLUDED_APPS] = next.excludedApps
             prefs[KEY_TRANSLATE_LANG] = next.translateLanguage.ifBlank { "off" }
             prefs[KEY_GUIDED_VISION] = next.guidedVisionEnabled
             prefs[KEY_LOCK_OVERLAY] = next.allowLockScreenOverlay
@@ -125,6 +141,13 @@ class SettingsRepository(private val context: Context) {
         private val KEY_BUS_NOISE_GUARD = booleanPreferencesKey("bus_noise_guard")
         private val KEY_INTERRUPT_LIVE = booleanPreferencesKey("interrupt_live_responses")
         private val KEY_SPEAK_SPEED = stringPreferencesKey("speak_speed_label")
+        private val KEY_SPEAK_RATE = floatPreferencesKey("speak_rate_multiplier")
+        private val KEY_SIRI_PAUSE_TIME = stringPreferencesKey("siri_pause_time")
+        private val KEY_ALWAYS_SHOW_REQUEST = booleanPreferencesKey("always_show_request")
+        private val KEY_SILENT_RESPONSES = booleanPreferencesKey("silent_responses_only")
+        private val KEY_AUTO_SEND_MESSAGES = booleanPreferencesKey("auto_send_messages")
+        private val KEY_REDUCE_INTERRUPTIONS = booleanPreferencesKey("reduce_interruptions_mode")
+        private val KEY_EXCLUDED_APPS = stringSetPreferencesKey("excluded_apps")
         private val KEY_TRANSLATE_LANG = stringPreferencesKey("translate_language")
         private val KEY_GUIDED_VISION = booleanPreferencesKey("guided_vision_enabled")
         private val KEY_LOCK_OVERLAY = booleanPreferencesKey("allow_lock_screen_overlay")

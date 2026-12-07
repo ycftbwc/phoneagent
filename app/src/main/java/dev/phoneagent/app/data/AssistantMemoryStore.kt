@@ -36,6 +36,60 @@ data class ReminderItem(
     val title: String,
     val triggerAtMs: Long,
     val completed: Boolean = false,
+    val category: String = "general",
+)
+
+@Serializable
+data class UserProfileCard(
+    val displayName: String = "",
+    val pronunciation: String = "",
+    val homeAddress: String = "",
+    val workAddress: String = "",
+    val schoolAddress: String = "",
+    val emergencyContact: String = "",
+    val relationships: Map<String, String> = emptyMap(),
+)
+
+@Serializable
+data class VocalShortcutItem(
+    val id: String = UUID.randomUUID().toString().take(8),
+    val phrase: String,
+    val actionType: String = "prompt", // prompt, routine, launch_app, tool
+    val target: String,
+    val enabled: Boolean = true,
+)
+
+@Serializable
+data class WebMonitorItem(
+    val id: String = UUID.randomUUID().toString().take(8),
+    val title: String,
+    val url: String,
+    val keyword: String = "",
+    val lastHash: String = "",
+    val lastSnippet: String = "",
+    val lastCheckedMs: Long = 0L,
+    val changedAtMs: Long? = null,
+    val enabled: Boolean = true,
+)
+
+@Serializable
+data class NamedTimerItem(
+    val id: String = UUID.randomUUID().toString().take(8),
+    val label: String,
+    val totalMs: Long,
+    val remainingMs: Long,
+    val running: Boolean = true,
+    val targetEndEpochMs: Long = 0L,
+    val createdAtMs: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class ParkedCarRecord(
+    val latitude: Double,
+    val longitude: Double,
+    val addressLabel: String = "",
+    val note: String = "",
+    val savedAtMs: Long = System.currentTimeMillis(),
 )
 
 @Serializable
@@ -92,6 +146,11 @@ data class AssistantMemorySnapshot(
     val activeGemId: String = "default",
     val scheduledActions: List<ScheduledActionItem> = emptyList(),
     val canvasDocs: List<CanvasDocItem> = emptyList(),
+    val userProfile: UserProfileCard = UserProfileCard(),
+    val vocalShortcuts: List<VocalShortcutItem> = emptyList(),
+    val webMonitors: List<WebMonitorItem> = emptyList(),
+    val namedTimers: List<NamedTimerItem> = emptyList(),
+    val parkedCar: ParkedCarRecord? = null,
 ) {
     companion object {
         fun defaultRoutines(): List<RoutineItem> = listOf(
@@ -507,6 +566,225 @@ class AssistantMemoryStore(private val context: Context? = null) {
         val after = before.filterNot { it.id == id }
         if (after.size == before.size) return false
         _state.value = _state.value.copy(canvasDocs = after)
+        persistAsync(_state.value)
+        return true
+    }
+
+    // --- Reminders Categories ---
+
+    @Synchronized
+    fun addReminderWithCategory(title: String, triggerAtMs: Long, category: String = "general"): ReminderItem {
+        val item = ReminderItem(
+            title = title.trim(),
+            triggerAtMs = triggerAtMs,
+            category = category.trim().ifBlank { "general" },
+        )
+        _state.value = _state.value.copy(reminders = listOf(item) + _state.value.reminders)
+        persistAsync(_state.value)
+        scheduleReminderAlarm(item)
+        return item
+    }
+
+    @Synchronized
+    fun updateReminderCategory(idOrTitle: String, category: String): Boolean {
+        val needle = idOrTitle.trim().lowercase()
+        var changed = false
+        val updated = _state.value.reminders.map { rem ->
+            if (rem.id.lowercase() == needle || rem.title.lowercase().contains(needle)) {
+                changed = true
+                rem.copy(category = category.trim().ifBlank { "general" })
+            } else {
+                rem
+            }
+        }
+        if (changed) {
+            _state.value = _state.value.copy(reminders = updated)
+            persistAsync(_state.value)
+        }
+        return changed
+    }
+
+    // --- My Card User Profile & Relationships ---
+
+    @Synchronized
+    fun getUserProfile(): UserProfileCard = _state.value.userProfile
+
+    @Synchronized
+    fun updateUserProfile(transform: (UserProfileCard) -> UserProfileCard): UserProfileCard {
+        val next = transform(_state.value.userProfile)
+        _state.value = _state.value.copy(userProfile = next)
+        persistAsync(_state.value)
+        return next
+    }
+
+    @Synchronized
+    fun setRelationship(relation: String, contactName: String): UserProfileCard {
+        val key = relation.trim().lowercase()
+        val valName = contactName.trim()
+        return updateUserProfile { p ->
+            p.copy(relationships = p.relationships + (key to valName))
+        }
+    }
+
+    @Synchronized
+    fun removeRelationship(relation: String): Boolean {
+        val key = relation.trim().lowercase()
+        val existing = _state.value.userProfile.relationships
+        if (!existing.containsKey(key)) return false
+        updateUserProfile { p -> p.copy(relationships = p.relationships - key) }
+        return true
+    }
+
+    @Synchronized
+    fun resolveRelationship(alias: String): String? {
+        val key = alias.trim().lowercase().removePrefix("my ").trim()
+        return _state.value.userProfile.relationships[key]
+    }
+
+    // --- Vocal Shortcuts ---
+
+    @Synchronized
+    fun listVocalShortcuts(): List<VocalShortcutItem> = _state.value.vocalShortcuts
+
+    @Synchronized
+    fun saveVocalShortcut(phrase: String, actionType: String, target: String): VocalShortcutItem {
+        val cleanPhrase = phrase.trim()
+        val cleanType = when (actionType.trim().lowercase()) {
+            "routine", "launch_app", "tool", "prompt" -> actionType.trim().lowercase()
+            else -> "prompt"
+        }
+        val existing = _state.value.vocalShortcuts.filterNot { it.phrase.equals(cleanPhrase, ignoreCase = true) }
+        val item = VocalShortcutItem(phrase = cleanPhrase, actionType = cleanType, target = target.trim())
+        _state.value = _state.value.copy(vocalShortcuts = listOf(item) + existing)
+        persistAsync(_state.value)
+        return item
+    }
+
+    @Synchronized
+    fun deleteVocalShortcut(idOrPhrase: String): Boolean {
+        val needle = idOrPhrase.trim().lowercase()
+        val before = _state.value.vocalShortcuts
+        val after = before.filterNot { it.id.lowercase() == needle || it.phrase.lowercase() == needle }
+        if (after.size == before.size) return false
+        _state.value = _state.value.copy(vocalShortcuts = after)
+        persistAsync(_state.value)
+        return true
+    }
+
+    @Synchronized
+    fun matchVocalShortcut(utterance: String): VocalShortcutItem? {
+        val norm = utterance.trim().lowercase().replace(Regex("[.!?]+$"), "").trim()
+        if (norm.isEmpty()) return null
+        return _state.value.vocalShortcuts.firstOrNull {
+            it.enabled && it.phrase.trim().lowercase() == norm
+        }
+    }
+
+    // --- Webpage Monitors ("Notify Me") ---
+
+    @Synchronized
+    fun listWebMonitors(): List<WebMonitorItem> = _state.value.webMonitors
+
+    @Synchronized
+    fun saveWebMonitor(title: String, url: String, keyword: String = "", lastHash: String = "", lastSnippet: String = ""): WebMonitorItem {
+        val existing = _state.value.webMonitors.filterNot { it.url.equals(url.trim(), ignoreCase = true) }
+        val item = WebMonitorItem(
+            title = title.trim().ifBlank { url.trim().take(40) },
+            url = url.trim(),
+            keyword = keyword.trim(),
+            lastHash = lastHash,
+            lastSnippet = lastSnippet.take(280),
+            lastCheckedMs = if (lastHash.isNotEmpty()) System.currentTimeMillis() else 0L,
+        )
+        _state.value = _state.value.copy(webMonitors = listOf(item) + existing)
+        persistAsync(_state.value)
+        return item
+    }
+
+    @Synchronized
+    fun updateWebMonitorState(id: String, newHash: String, newSnippet: String, changed: Boolean) {
+        val now = System.currentTimeMillis()
+        val updated = _state.value.webMonitors.map { item ->
+            if (item.id == id) {
+                item.copy(
+                    lastHash = newHash,
+                    lastSnippet = newSnippet.take(280),
+                    lastCheckedMs = now,
+                    changedAtMs = if (changed) now else item.changedAtMs,
+                )
+            } else item
+        }
+        _state.value = _state.value.copy(webMonitors = updated)
+        persistAsync(_state.value)
+    }
+
+    @Synchronized
+    fun deleteWebMonitor(idOrUrlOrTitle: String): Boolean {
+        val needle = idOrUrlOrTitle.trim().lowercase()
+        val before = _state.value.webMonitors
+        val after = before.filterNot {
+            it.id.lowercase() == needle ||
+                it.url.lowercase() == needle ||
+                it.title.lowercase().contains(needle)
+        }
+        if (after.size == before.size) return false
+        _state.value = _state.value.copy(webMonitors = after)
+        persistAsync(_state.value)
+        return true
+    }
+
+    // --- Simultaneous Named Timers ---
+
+    @Synchronized
+    fun listNamedTimers(): List<NamedTimerItem> = _state.value.namedTimers
+
+    @Synchronized
+    fun upsertNamedTimer(item: NamedTimerItem): NamedTimerItem {
+        val filtered = _state.value.namedTimers.filterNot {
+            it.id == item.id || it.label.equals(item.label, ignoreCase = true)
+        }
+        _state.value = _state.value.copy(namedTimers = listOf(item) + filtered)
+        persistAsync(_state.value)
+        return item
+    }
+
+    @Synchronized
+    fun removeNamedTimer(idOrLabel: String): Boolean {
+        val needle = idOrLabel.trim().lowercase()
+        val before = _state.value.namedTimers
+        val after = if (needle == "all" || needle == "*") {
+            emptyList()
+        } else {
+            before.filterNot { it.id.lowercase() == needle || it.label.lowercase().contains(needle) }
+        }
+        if (after.size == before.size) return false
+        _state.value = _state.value.copy(namedTimers = after)
+        persistAsync(_state.value)
+        return true
+    }
+
+    // --- Parked Car ---
+
+    @Synchronized
+    fun getParkedCar(): ParkedCarRecord? = _state.value.parkedCar
+
+    @Synchronized
+    fun saveParkedCar(lat: Double, lon: Double, addressLabel: String = "", note: String = ""): ParkedCarRecord {
+        val rec = ParkedCarRecord(
+            latitude = lat,
+            longitude = lon,
+            addressLabel = addressLabel.trim(),
+            note = note.trim(),
+        )
+        _state.value = _state.value.copy(parkedCar = rec)
+        persistAsync(_state.value)
+        return rec
+    }
+
+    @Synchronized
+    fun clearParkedCar(): Boolean {
+        if (_state.value.parkedCar == null) return false
+        _state.value = _state.value.copy(parkedCar = null)
         persistAsync(_state.value)
         return true
     }

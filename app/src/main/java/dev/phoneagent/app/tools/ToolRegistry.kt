@@ -49,6 +49,9 @@ class ToolRegistry(
     liveScreenFrameSink: ((ByteArray) -> Boolean)? = null,
     visionScreenAnalyzer: (suspend (ByteArray, String) -> String?)? = null,
     var onCloseAssistant: ((String) -> Unit)? = null,
+    private val textGenerator: (suspend (String) -> String?)? = null,
+    private val onUpdateExcludedApps: (suspend (Set<String>) -> Unit)? = null,
+    private val onToggleReduceInterruptions: (suspend (Boolean) -> Unit)? = null,
 ) : AgentToolDispatcher {
 
     private val tools = AssistantTools(
@@ -60,6 +63,7 @@ class ToolRegistry(
         screenCaptureManager = screenCaptureManager,
         liveScreenFrameSink = liveScreenFrameSink,
         visionScreenAnalyzer = visionScreenAnalyzer,
+        relationshipResolver = { alias -> memoryStore.resolveRelationship(alias) },
     )
 
     private val extendedTools = AssistantExtendedTools(
@@ -90,6 +94,42 @@ class ToolRegistry(
         baseTools = tools,
         commandExecutor = commandExecutor,
         permissionBroker = permissionBroker,
+        settingsProvider = settingsProvider,
+    )
+
+    private val writingAndSafariAiTools = WritingAndSafariAiTools(
+        baseTools = tools,
+        memoryStore = memoryStore,
+        webToolsHelper = webToolsHelper,
+        textGenerator = textGenerator,
+    )
+
+    private val personalContextTools = PersonalContextAndOrganizerTools(
+        context = appContext.applicationContext,
+        baseTools = tools,
+        memoryStore = memoryStore,
+        chatHistoryStore = chatHistoryStore,
+        permissionBroker = permissionBroker,
+        settingsProvider = settingsProvider,
+        onUpdateExcludedApps = onUpdateExcludedApps,
+    )
+
+    private val notificationIntelTools = NotificationIntelAndProactiveTools(
+        context = appContext.applicationContext,
+        baseTools = tools,
+        memoryStore = memoryStore,
+        webToolsHelper = webToolsHelper,
+        readAloudManager = readAloudManager,
+        settingsProvider = settingsProvider,
+        onToggleReduceInterruptions = onToggleReduceInterruptions,
+    )
+
+    private val siriAccessibilityAndTimersTools = SiriAccessibilityAndTimersTools(
+        context = appContext.applicationContext,
+        baseTools = tools,
+        commandExecutor = commandExecutor,
+        permissionBroker = permissionBroker,
+        memoryStore = memoryStore,
         settingsProvider = settingsProvider,
     )
 
@@ -880,6 +920,212 @@ class ToolRegistry(
                 required = listOf("command"),
             ),
         ),
+        ToolDeclarationSpec(
+            name = "writing_tools",
+            description = "Apple Intelligence Writing Tools: proofread grammar/typos, rewrite in a tone (friendly/professional/concise) or custom prompt, summarize/key points/table/list, compose text, smart reply options, rubric feedback, or journal reflection prompts.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "proofread, rewrite, summarize, compose, smart_reply, feedback, or journal_prompt"),
+                    "text" to prop("string", "Input text, draft, prompt, or message to process"),
+                    "tone" to prop("string", "Optional tone: friendly, professional, concise, empathetic, formal"),
+                    "custom_prompt" to prop("string", "Optional custom transformation instruction (Describe Your Change)"),
+                    "format" to prop("string", "Optional summarize format: summary, key_points, list, table"),
+                    "recipient" to prop("string", "Optional recipient name/relationship for compose or smart_reply"),
+                ),
+                required = listOf("action", "text"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "safari_ai_tools",
+            description = "Browser AI: summarize a webpage URL into Reader Highlights/TOC, group URLs/tabs into categories, manage Notify Me webpage monitors (notify_add, notify_list, notify_check, notify_remove), or draft userscript/automation snippets (describe_userscript).",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "summarize_page, group_links, notify_add, notify_list, notify_check, notify_remove, or describe_userscript"),
+                    "url" to prop("string", "Target URL"),
+                    "title" to prop("string", "Optional monitor title or page title"),
+                    "keyword" to prop("string", "Optional watch keyword or price token for notify_add"),
+                    "description" to prop("string", "Optional script goal or monitor ID to remove"),
+                    "links_csv" to prop("string", "Comma/newline-separated URLs or labels for group_links"),
+                ),
+                required = listOf("action"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "manage_my_card",
+            description = "Manage the user's personal My Card profile (display name, phonetic pronunciation, home/work/school addresses, emergency contact) and relationship aliases ('mom', 'wife', 'boss', etc.).",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "get, update_profile, set_relationship, remove_relationship, or resolve_relationship"),
+                    "display_name" to prop("string", "User's name"),
+                    "pronunciation" to prop("string", "Phonetic spelling of user's name"),
+                    "home_address" to prop("string", "Home street address"),
+                    "work_address" to prop("string", "Work street address"),
+                    "school_address" to prop("string", "School address"),
+                    "emergency_contact" to prop("string", "Emergency contact name/number"),
+                    "relation" to prop("string", "Relationship alias (e.g. mom, partner, doctor)"),
+                    "contact_name" to prop("string", "Real contact name or phone number mapped to the relation"),
+                ),
+                required = listOf("action"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "manage_excluded_apps",
+            description = "Per-app Siri privacy exclusion list: hide specific apps from notifications, screen capture, UI dumps, and context learning.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "list, add, or remove"),
+                    "app_package_or_name" to prop("string", "Package name or app name to exclude/include"),
+                ),
+                required = listOf("action"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "search_personal_context",
+            description = "On-device Semantic Index search across reminders, notes, saved memory, relationships, notifications, calendar, contacts, SMS, call log, chat history, and media/files.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "query" to prop("string", "Search query (person, topic, tracking number, date, keyword)"),
+                    "limit" to prop("integer", "Max results per category or overall (default 20)"),
+                ),
+                required = listOf("query"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "get_call_context",
+            description = "Pre-call / Who is calling dossier: searches call log, contacts, SMS, notifications, and memories for a person or phone number.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "target" to prop("string", "Contact name, relationship alias, or phone number"),
+                ),
+                required = listOf("target"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "organize_reminders_calendar",
+            description = "Smart Reminder & Calendar organizer: auto-categorize grocery/task items into sections, bulk add grocery lists, parse unstructured text into multiple dated events/reminders, or inspect upcoming schedule gaps/load.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "auto_categorize, bulk_add, extract_dates, or schedule_gaps"),
+                    "text" to prop("string", "Natural text containing dates/tasks for extract_dates"),
+                    "items_csv" to prop("string", "Comma/newline-separated reminder items for auto_categorize or bulk_add"),
+                    "list_name" to prop("string", "Target list name (e.g. Groceries)"),
+                    "include_all" to prop("boolean", "Include all lists when auto-categorizing"),
+                ),
+                required = listOf("action"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "notification_intelligence",
+            description = "Smart Notification summaries, Priority Notifications breakthrough scoring, Shipment/Order tracking extraction, OTP code finder, Smart Suggestions, and Reduce Interruptions toggle.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "digest, priority, orders, otps, suggestions, or set_reduce_interruptions"),
+                    "target" to prop("string", "Optional filter app/sender or 'true'/'false' for set_reduce_interruptions"),
+                    "limit" to prop("integer", "Max notifications to inspect (default 50)"),
+                ),
+                required = listOf("action"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "manage_parked_car",
+            description = "Remember, inspect, navigate back to, or clear the user's parked car GPS spot and parking floor/note.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "save, locate, navigate, or clear"),
+                    "note" to prop("string", "Optional note (e.g. 'Near elevator B')"),
+                    "floor" to prop("string", "Optional garage level/section (e.g. 'P2 Orange')"),
+                ),
+                required = listOf("action"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "navigate_with_options",
+            description = "Start turn-by-turn navigation with travel mode (driving/walking/cycling/transit), avoid options (tolls/highways/ferries), multi-stop waypoints, and optional Share ETA draft.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "destination" to prop("string", "Destination address, business, or 'home'/'work'"),
+                    "mode" to prop("string", "driving, walking, cycling, or transit"),
+                    "avoid" to prop("string", "Optional avoid flags: tolls, highways, ferries"),
+                    "stops_csv" to prop("string", "Optional comma-separated intermediate stops"),
+                    "share_eta_minutes" to prop("integer", "Optional ETA minutes to compose Share ETA message"),
+                ),
+                required = listOf("destination"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "accessibility_reader",
+            description = "Listen to Page / Speak Screen: read a webpage URL, provided text, or current screen UI text aloud with adjustable speed or stop playback.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "speak_page, speak_text, speak_screen, or stop"),
+                    "text" to prop("string", "Text to speak for speak_text"),
+                    "url" to prop("string", "URL to fetch and read for speak_page"),
+                    "rate" to prop("number", "Speech rate multiplier 0.6-2.0"),
+                ),
+                required = listOf("action"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "manage_multi_timers",
+            description = "Manage multiple concurrent labeled timers (pasta, laundry, tea, etc.): start, pause, resume, add_time, cancel, delete, status, or list.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "start, pause, resume, add_time, cancel, delete, status, or list"),
+                    "label" to prop("string", "Timer label (e.g. 'Pizza', 'Tea')"),
+                    "seconds" to prop("integer", "Duration or increment in seconds"),
+                    "minutes" to prop("integer", "Duration or increment in minutes"),
+                ),
+                required = listOf("action"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "set_repeating_alarm",
+            description = "Set a recurring/repeating alarm on specific weekdays (e.g. 'Mon,Tue,Wed,Thu,Fri' or 'weekdays' / 'weekends').",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "hour" to prop("integer", "Hour in 24h format (0-23)"),
+                    "minute" to prop("integer", "Minute (0-59)"),
+                    "label" to prop("string", "Optional alarm label"),
+                    "days_csv" to prop("string", "Days: mon,tue,wed,thu,fri,sat,sun or weekdays/weekends/daily"),
+                ),
+                required = listOf("hour", "minute"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "manage_vocal_shortcuts",
+            description = "Create, list, delete, or test custom Vocal Shortcuts — user-defined spoken/typed phrases mapped to prompts, apps, or activities.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "list, add, delete, or match"),
+                    "phrase" to prop("string", "Trigger phrase (e.g. 'bedtime check')"),
+                    "action_type" to prop("string", "prompt, launch_app, or launch_activity"),
+                    "target" to prop("string", "Prompt instruction, package/app name, or pkg/activity target"),
+                ),
+                required = listOf("action"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "device_help",
+            description = "Android/PhoneAgent Product Knowledge & How-To assistant for common settings, battery, permissions, Shizuku, hotspots, DND, or Siri-equivalent workflows.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "query" to prop("string", "User's device or assistant question"),
+                ),
+                required = listOf("query"),
+            ),
+        ),
+        ToolDeclarationSpec(
+            name = "extended_system_control",
+            description = "Extended Siri-parity device & accessibility controls: font_scale, dark_mode, auto_rotate, screen_timeout, hotspot, battery_saver, airplane_mode, color_inversion, high_contrast, live_caption, animation_scale, one_handed_mode, data_saver.",
+            parametersSchema = schema(
+                properties = mapOf(
+                    "setting" to prop("string", "Setting key to control"),
+                    "value" to prop("string", "Optional value (e.g. '1.3', '120', '0.5')"),
+                    "enabled" to prop("boolean", "Optional true/false toggle"),
+                ),
+                required = listOf("setting"),
+            ),
+        ),
     )
 
     override suspend fun executeTool(call: ToolCallInput): ToolExecutionResult {
@@ -1304,6 +1550,100 @@ class ToolRegistry(
             "run_shell" -> tools.runShell(
                 command = args.str("command").orEmpty(),
                 timeoutMs = args.long("timeout_ms") ?: 15_000L,
+            )
+            "writing_tools" -> writingAndSafariAiTools.writingTools(
+                action = args.str("action").orEmpty(),
+                text = args.str("text").orEmpty(),
+                tone = args.str("tone"),
+                customPrompt = args.str("custom_prompt"),
+                format = args.str("format"),
+                recipient = args.str("recipient"),
+            )
+            "safari_ai_tools" -> writingAndSafariAiTools.safariAiTools(
+                action = args.str("action").orEmpty(),
+                url = args.str("url"),
+                title = args.str("title"),
+                keyword = args.str("keyword"),
+                description = args.str("description"),
+                linksCsv = args.str("links_csv"),
+            )
+            "manage_my_card" -> personalContextTools.manageMyCard(
+                action = args.str("action").orEmpty(),
+                displayName = args.str("display_name"),
+                pronunciation = args.str("pronunciation"),
+                homeAddress = args.str("home_address"),
+                workAddress = args.str("work_address"),
+                schoolAddress = args.str("school_address"),
+                emergencyContact = args.str("emergency_contact"),
+                relation = args.str("relation"),
+                contactName = args.str("contact_name"),
+            )
+            "manage_excluded_apps" -> personalContextTools.manageExcludedApps(
+                action = args.str("action").orEmpty(),
+                appPackageOrName = args.str("app_package_or_name"),
+            )
+            "search_personal_context" -> personalContextTools.searchPersonalContext(
+                query = args.str("query").orEmpty(),
+                limit = args.int("limit") ?: 20,
+            )
+            "get_call_context" -> personalContextTools.getCallContext(
+                target = args.str("target").orEmpty(),
+            )
+            "organize_reminders_calendar" -> personalContextTools.organizeRemindersAndCalendar(
+                action = args.str("action").orEmpty(),
+                text = args.str("text"),
+                itemsCsv = args.str("items_csv"),
+                listName = args.str("list_name"),
+                includeAll = args.bool("include_all") ?: true,
+            )
+            "notification_intelligence" -> notificationIntelTools.notificationIntelligence(
+                action = args.str("action").orEmpty(),
+                target = args.str("target"),
+                limit = args.int("limit") ?: 50,
+            )
+            "manage_parked_car" -> notificationIntelTools.manageParkedCar(
+                action = args.str("action").orEmpty(),
+                note = args.str("note"),
+                floor = args.str("floor"),
+            )
+            "navigate_with_options" -> notificationIntelTools.navigateWithOptions(
+                destination = args.str("destination").orEmpty(),
+                mode = args.str("mode") ?: "driving",
+                avoid = args.str("avoid"),
+                stopsCsv = args.str("stops_csv"),
+                shareEtaMinutes = args.int("share_eta_minutes"),
+            )
+            "accessibility_reader" -> notificationIntelTools.accessibilityReader(
+                action = args.str("action").orEmpty(),
+                text = args.str("text"),
+                url = args.str("url"),
+                rate = args.float("rate"),
+            )
+            "manage_multi_timers" -> siriAccessibilityAndTimersTools.manageMultiTimers(
+                action = args.str("action").orEmpty(),
+                label = args.str("label"),
+                seconds = args.int("seconds"),
+                minutes = args.int("minutes"),
+            )
+            "set_repeating_alarm" -> siriAccessibilityAndTimersTools.setRepeatingAlarm(
+                hour = args.int("hour") ?: 7,
+                minute = args.int("minute") ?: 0,
+                label = args.str("label"),
+                daysCsv = args.str("days_csv"),
+            )
+            "manage_vocal_shortcuts" -> siriAccessibilityAndTimersTools.manageVocalShortcuts(
+                action = args.str("action").orEmpty(),
+                phrase = args.str("phrase"),
+                actionType = args.str("action_type"),
+                target = args.str("target"),
+            )
+            "device_help" -> siriAccessibilityAndTimersTools.deviceHelp(
+                query = args.str("query").orEmpty(),
+            )
+            "extended_system_control" -> siriAccessibilityAndTimersTools.extendedSystemControl(
+                setting = args.str("setting").orEmpty(),
+                value = args.str("value"),
+                enabled = args.bool("enabled"),
             )
             else -> ToolExecutionResult(
                 ok = false,

@@ -41,6 +41,12 @@ enum class AutoAnnounceMode(val label: String) {
     ALWAYS("Always announce"),
 }
 
+enum class SiriPauseTime(val label: String, val hangoverMs: Long) {
+    DEFAULT("Default (900ms)", 900L),
+    LONGER("Longer (1.6s)", 1600L),
+    LONGEST("Longest (2.6s)", 2600L),
+}
+
 @Serializable
 data class AgentSettings(
     val textModel: String = DEFAULT_TEXT_MODEL,
@@ -55,6 +61,13 @@ data class AgentSettings(
     val busNoiseGuard: Boolean = true,
     val interruptLiveResponses: Boolean = true,
     val speakSpeedLabel: String = "normal",
+    val speakRateMultiplier: Float = 1.0f,
+    val siriPauseTime: SiriPauseTime = SiriPauseTime.DEFAULT,
+    val alwaysShowRequest: Boolean = true,
+    val silentResponsesOnly: Boolean = false,
+    val autoSendMessages: Boolean = false,
+    val reduceInterruptionsMode: Boolean = false,
+    val excludedApps: Set<String> = emptySet(),
     val translateLanguage: String = "off",
     val guidedVisionEnabled: Boolean = false,
     val allowLockScreenOverlay: Boolean = false,

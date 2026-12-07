@@ -81,6 +81,9 @@ private enum class HubSection(val label: String) {
     SCHEDULES("Schedules"),
     ROUTINES("Routines"),
     NOTES("Notes & List"),
+    TIMERS_CAR("Timers & Car"),
+    VOCAL_WEB("Vocal & Web"),
+    MY_CARD("My Card"),
     CANVAS("Canvas"),
 }
 
@@ -113,6 +116,16 @@ fun HubScreen(
     onOpenCanvasDoc: (CanvasDocItem) -> Unit,
     onCreateBlankCanvas: () -> Unit,
     onDeleteCanvasDoc: (String) -> Unit,
+    onTimerAction: (String, String, Int?, ((String) -> Unit)?) -> Unit = { _, _, _, _ -> },
+    onParkedCarAction: (String, String?, String?, ((String) -> Unit)?) -> Unit = { _, _, _, _ -> },
+    onSaveVocalShortcut: (String, String, String) -> Unit = { _, _, _ -> },
+    onDeleteVocalShortcut: (String) -> Unit = {},
+    onSaveWebMonitor: (String, String, String) -> Unit = { _, _, _ -> },
+    onDeleteWebMonitor: (String) -> Unit = {},
+    onCheckWebMonitorsNow: ((String) -> Unit) -> Unit = {},
+    onUpdateMyCard: (String, String, String, String, String, String) -> Unit = { _, _, _, _, _, _ -> },
+    onSetRelationship: (String, String) -> Unit = { _, _ -> },
+    onRemoveRelationship: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var section by rememberSaveable { mutableStateOf(HubSection.CHATS) }
@@ -501,7 +514,7 @@ fun HubScreen(
                     items(snapshot.reminders, key = { "rem_${it.id}" }) { r ->
                         HubCard(
                             title = "Reminder: ${r.title}" + if (r.completed) " (Done)" else "",
-                            subtitle = df.format(Date(r.triggerAtMs)),
+                            subtitle = "[${r.category}] • ${df.format(Date(r.triggerAtMs))}",
                             highlight = !r.completed,
                             trailing = {
                                 Row {
@@ -513,6 +526,286 @@ fun HubScreen(
                                     IconButton(onClick = { onDeleteReminder(r.id) }) {
                                         Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = TextSecondary)
                                     }
+                                }
+                            },
+                        )
+                    }
+                }
+
+                HubSection.TIMERS_CAR -> {
+                    item {
+                        var timerLabel by rememberSaveable { mutableStateOf("") }
+                        var timerMins by rememberSaveable { mutableStateOf("5") }
+                        var timerFeedback by remember { mutableStateOf<String?>(null) }
+                        var carNote by rememberSaveable { mutableStateOf("") }
+                        var carFloor by rememberSaveable { mutableStateOf("") }
+                        var carFeedback by remember { mutableStateOf<String?>(null) }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            HubCreatorCard("Named Multi-Timers (Siri Concurrent Timers)") {
+                                HubTextField(timerLabel, { timerLabel = it }, "Label (e.g. Pizza, Laundry)")
+                                HubTextField(timerMins, { timerMins = it }, "Minutes (e.g. 10)")
+                                Button(
+                                    onClick = {
+                                        val mins = timerMins.trim().toIntOrNull()?.coerceAtLeast(1) ?: 5
+                                        val lbl = timerLabel.trim().ifBlank { "Timer" }
+                                        onTimerAction("start", lbl, mins) { msg -> timerFeedback = msg }
+                                        timerLabel = ""
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = CyanAccent, contentColor = Color(0xFF041421)),
+                                ) {
+                                    Text("Start Timer", fontWeight = FontWeight.Bold)
+                                }
+                                timerFeedback?.let {
+                                    Text(it, color = EmeraldSafe, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+
+                            HubCreatorCard("Parked Car Memory") {
+                                val parked = snapshot.parkedCar
+                                if (parked != null) {
+                                    Text(
+                                        text = "Saved: ${parked.addressLabel.ifBlank { "${parked.latitude}, ${parked.longitude}" }}${if (parked.note.isNotBlank()) "\nNote: ${parked.note}" else ""}",
+                                        color = EmeraldSafe,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                } else {
+                                    Text("No parked car saved yet.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+                                }
+                                HubTextField(carFloor, { carFloor = it }, "Level / Section (optional, e.g. P2 Orange)")
+                                HubTextField(carNote, { carNote = it }, "Note (optional, e.g. Near elevator B)")
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = {
+                                            onParkedCarAction("save", carNote.trim().ifBlank { null }, carFloor.trim().ifBlank { null }) {
+                                                carFeedback = it
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = CyanAccent, contentColor = Color(0xFF041421)),
+                                    ) {
+                                        Text("Save Here", fontWeight = FontWeight.Bold)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onParkedCarAction("navigate", null, null) { carFeedback = it } },
+                                        shape = RoundedCornerShape(12.dp),
+                                    ) {
+                                        Text("Navigate")
+                                    }
+                                    if (parked != null) {
+                                        OutlinedButton(
+                                            onClick = { onParkedCarAction("clear", null, null) { carFeedback = it } },
+                                            shape = RoundedCornerShape(12.dp),
+                                        ) {
+                                            Text("Clear", color = RoseRisk)
+                                        }
+                                    }
+                                }
+                                carFeedback?.let {
+                                    Text(it, color = CyanAccent, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                    }
+                    items(snapshot.namedTimers, key = { "timer_${it.id}" }) { timer ->
+                        val remSecs = if (timer.running && timer.targetEndEpochMs > 0L) {
+                            ((timer.targetEndEpochMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
+                        } else {
+                            (timer.remainingMs / 1000L).coerceAtLeast(0L)
+                        }
+                        val statusLabel = if (timer.running) "Running • ${remSecs / 60}m ${remSecs % 60}s left" else "Paused • ${remSecs / 60}m ${remSecs % 60}s left"
+                        HubCard(
+                            title = timer.label,
+                            subtitle = statusLabel,
+                            highlight = timer.running,
+                            trailing = {
+                                Row {
+                                    IconButton(onClick = {
+                                        onTimerAction(if (timer.running) "pause" else "resume", timer.label, null, null)
+                                    }) {
+                                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Toggle", tint = CyanAccent)
+                                    }
+                                    IconButton(onClick = { onTimerAction("delete", timer.label, null, null) }) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = TextSecondary)
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+
+                HubSection.VOCAL_WEB -> {
+                    item {
+                        var phrase by rememberSaveable { mutableStateOf("") }
+                        var actionType by rememberSaveable { mutableStateOf("prompt") }
+                        var target by rememberSaveable { mutableStateOf("") }
+                        var monTitle by rememberSaveable { mutableStateOf("") }
+                        var monUrl by rememberSaveable { mutableStateOf("") }
+                        var monKeyword by rememberSaveable { mutableStateOf("") }
+                        var checkStatus by remember { mutableStateOf<String?>(null) }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            HubCreatorCard("Vocal Shortcuts (Custom Spoken/Typed Phrases)") {
+                                HubTextField(phrase, { phrase = it }, "Trigger phrase (e.g. bedtime check)")
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf("prompt", "launch_app", "launch_activity").forEach { mode ->
+                                        val selected = actionType == mode
+                                        OutlinedButton(
+                                            onClick = { actionType = mode },
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, if (selected) CyanAccent else MidnightBorder),
+                                        ) {
+                                            Text(mode, color = if (selected) CyanAccent else TextSecondary)
+                                        }
+                                    }
+                                }
+                                HubTextField(target, { target = it }, "Target prompt or app/activity name")
+                                Button(
+                                    onClick = {
+                                        if (phrase.isNotBlank() && target.isNotBlank()) {
+                                            onSaveVocalShortcut(phrase.trim(), actionType, target.trim())
+                                            phrase = ""
+                                            target = ""
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = CyanAccent, contentColor = Color(0xFF041421)),
+                                ) {
+                                    Text("Save Vocal Shortcut", fontWeight = FontWeight.Bold)
+                                }
+                            }
+
+                            HubCreatorCard("Browser Notify Me Monitors") {
+                                HubTextField(monTitle, { monTitle = it }, "Monitor title (e.g. Ticket Release)")
+                                HubTextField(monUrl, { monUrl = it }, "Webpage URL (https://...)")
+                                HubTextField(monKeyword, { monKeyword = it }, "Watch keyword (optional)")
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = {
+                                            if (monUrl.isNotBlank()) {
+                                                onSaveWebMonitor(monTitle.trim().ifBlank { monUrl.trim() }, monUrl.trim(), monKeyword.trim())
+                                                monTitle = ""
+                                                monUrl = ""
+                                                monKeyword = ""
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = CyanAccent, contentColor = Color(0xFF041421)),
+                                    ) {
+                                        Text("Add Monitor", fontWeight = FontWeight.Bold)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onCheckWebMonitorsNow { checkStatus = it } },
+                                        shape = RoundedCornerShape(12.dp),
+                                    ) {
+                                        Text("Check All Now")
+                                    }
+                                }
+                                checkStatus?.let {
+                                    Text(it, color = EmeraldSafe, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                    }
+                    items(snapshot.vocalShortcuts, key = { "vs_${it.id}" }) { sc ->
+                        HubCard(
+                            title = "\"${sc.phrase}\" → [${sc.actionType}]",
+                            subtitle = sc.target,
+                            trailing = {
+                                Row {
+                                    IconButton(onClick = { onRunRoutinePrompt(sc.phrase) }) {
+                                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Run", tint = CyanAccent)
+                                    }
+                                    IconButton(onClick = { onDeleteVocalShortcut(sc.id) }) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = TextSecondary)
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    items(snapshot.webMonitors, key = { "wm_${it.id}" }) { mon ->
+                        HubCard(
+                            title = mon.title,
+                            subtitle = "${mon.url}${if (mon.keyword.isNotBlank()) " • watch: ${mon.keyword}" else ""}${if (mon.lastCheckedMs > 0L) "\nChecked: ${df.format(Date(mon.lastCheckedMs))}" else ""}",
+                            trailing = {
+                                IconButton(onClick = { onDeleteWebMonitor(mon.id) }) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = TextSecondary)
+                                }
+                            },
+                        )
+                    }
+                }
+
+                HubSection.MY_CARD -> {
+                    item {
+                        val p = snapshot.userProfile
+                        var displayName by rememberSaveable(p.displayName) { mutableStateOf(p.displayName) }
+                        var pronunciation by rememberSaveable(p.pronunciation) { mutableStateOf(p.pronunciation) }
+                        var homeAddr by rememberSaveable(p.homeAddress) { mutableStateOf(p.homeAddress) }
+                        var workAddr by rememberSaveable(p.workAddress) { mutableStateOf(p.workAddress) }
+                        var schoolAddr by rememberSaveable(p.schoolAddress) { mutableStateOf(p.schoolAddress) }
+                        var emerg by rememberSaveable(p.emergencyContact) { mutableStateOf(p.emergencyContact) }
+                        var relKey by rememberSaveable { mutableStateOf("") }
+                        var relContact by rememberSaveable { mutableStateOf("") }
+                        var savedBanner by remember { mutableStateOf(false) }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            HubCreatorCard("My Card (Personal Profile)") {
+                                HubTextField(displayName, { displayName = it }, "Your Name")
+                                HubTextField(pronunciation, { pronunciation = it }, "Name Pronunciation (optional)")
+                                HubTextField(homeAddr, { homeAddr = it }, "Home Address")
+                                HubTextField(workAddr, { workAddr = it }, "Work Address")
+                                HubTextField(schoolAddr, { schoolAddr = it }, "School Address")
+                                HubTextField(emerg, { emerg = it }, "Emergency Contact (name or phone)")
+                                Button(
+                                    onClick = {
+                                        onUpdateMyCard(
+                                            displayName.trim(),
+                                            pronunciation.trim(),
+                                            homeAddr.trim(),
+                                            workAddr.trim(),
+                                            schoolAddr.trim(),
+                                            emerg.trim(),
+                                        )
+                                        savedBanner = true
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = CyanAccent, contentColor = Color(0xFF041421)),
+                                ) {
+                                    Text("Save My Card", fontWeight = FontWeight.Bold)
+                                }
+                                if (savedBanner) {
+                                    Text("My Card updated.", color = EmeraldSafe, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+
+                            HubCreatorCard("Add Relationship Alias (e.g. mom → Jane Doe)") {
+                                HubTextField(relKey, { relKey = it }, "Relation (mom, wife, boss, doctor)")
+                                HubTextField(relContact, { relContact = it }, "Contact Name or Phone")
+                                Button(
+                                    onClick = {
+                                        if (relKey.isNotBlank() && relContact.isNotBlank()) {
+                                            onSetRelationship(relKey.trim(), relContact.trim())
+                                            relKey = ""
+                                            relContact = ""
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = CyanAccent, contentColor = Color(0xFF041421)),
+                                ) {
+                                    Text("Save Relationship", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                    items(snapshot.userProfile.relationships.entries.toList(), key = { "rel_${it.key}" }) { (rel, target) ->
+                        HubCard(
+                            title = rel,
+                            subtitle = target,
+                            trailing = {
+                                IconButton(onClick = { onRemoveRelationship(rel) }) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove", tint = TextSecondary)
                                 }
                             },
                         )

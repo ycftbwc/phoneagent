@@ -79,6 +79,20 @@ object CommandRiskClassifier {
         "sleep_timer",
         "flashlight_brightness",
         "spell_nato",
+        "writing_tools",
+        "safari_ai_tools",
+        "manage_my_card",
+        "search_personal_context",
+        "get_call_context",
+        "organize_reminders_calendar",
+        "notification_intelligence",
+        "manage_parked_car",
+        "navigate_with_options",
+        "accessibility_reader",
+        "manage_multi_timers",
+        "set_repeating_alarm",
+        "manage_vocal_shortcuts",
+        "device_help",
     )
 
     private val HIGH_RISK_TOOL_NAMES = setOf(
@@ -99,6 +113,8 @@ object CommandRiskClassifier {
         "focus_profile",
         "call_audio_route",
         "screen_record",
+        "manage_excluded_apps",
+        "extended_system_control",
     )
 
     private val SIMPLE_READONLY_COMMANDS = setOf(

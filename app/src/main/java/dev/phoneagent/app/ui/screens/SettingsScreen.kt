@@ -25,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
@@ -73,6 +74,7 @@ import dev.phoneagent.app.data.AgentSettings
 import dev.phoneagent.app.data.AutoAnnounceMode
 import dev.phoneagent.app.data.PrivilegePreference
 import dev.phoneagent.app.data.SecurityMode
+import dev.phoneagent.app.data.SiriPauseTime
 import dev.phoneagent.app.data.VoiceInputMode
 import dev.phoneagent.app.data.VoiceOutputRoute
 import dev.phoneagent.app.privilege.PrivilegeSnapshot
@@ -126,6 +128,7 @@ fun SettingsScreen(
     hasHomeAssistantToken: Boolean,
     onSaveSmartHomeAndMcp: (String, String, String, String) -> Unit,
     onUpdateV06Controls: (Boolean, Boolean, AutoAnnounceMode) -> Unit = { _, _, _ -> },
+    onUpdateSiriParity: (SiriPauseTime, Float, Boolean, Boolean, Boolean, Boolean, Set<String>) -> Unit = { _, _, _, _, _, _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -792,6 +795,189 @@ fun SettingsScreen(
                         )
                     },
                 )
+            }
+        }
+
+        // 7b. Siri Timing, Privacy, Breakthrough & App Exclusions
+        SettingsCard(title = "Siri Timing, Privacy & Breakthrough", icon = Icons.Rounded.AccessibilityNew) {
+            Text(
+                text = "Siri Pause Time (VAD Silence Hangover)",
+                style = MaterialTheme.typography.labelMedium,
+                color = TextSecondary,
+            )
+            SiriPauseTime.entries.forEach { pause ->
+                RadioRow(
+                    label = pause.label,
+                    selected = settings.siriPauseTime == pause,
+                    onClick = {
+                        onUpdateSiriParity(
+                            pause,
+                            settings.speakRateMultiplier,
+                            settings.alwaysShowRequest,
+                            settings.silentResponsesOnly,
+                            settings.autoSendMessages,
+                            settings.reduceInterruptionsMode,
+                            settings.excludedApps,
+                        )
+                    },
+                )
+            }
+            Text(
+                text = "Speech Rate Multiplier (Read Aloud & Reader)",
+                style = MaterialTheme.typography.labelMedium,
+                color = TextSecondary,
+            )
+            val ratePresets = listOf("0.8x" to 0.8f, "1.0x" to 1.0f, "1.25x" to 1.25f, "1.5x" to 1.5f, "1.75x" to 1.75f)
+            val currentRateLabel = ratePresets.minByOrNull { kotlin.math.abs(it.second - settings.speakRateMultiplier) }?.first ?: "1.0x"
+            PresetChipRow(
+                presets = ratePresets.map { it.first },
+                selected = currentRateLabel,
+                onSelect = { chosen ->
+                    val rate = ratePresets.firstOrNull { it.first == chosen }?.second ?: 1.0f
+                    onUpdateSiriParity(
+                        settings.siriPauseTime,
+                        rate,
+                        settings.alwaysShowRequest,
+                        settings.silentResponsesOnly,
+                        settings.autoSendMessages,
+                        settings.reduceInterruptionsMode,
+                        settings.excludedApps,
+                    )
+                },
+            )
+            SettingsSwitchRow(
+                title = "Always Show Request",
+                subtitle = "Keep live speech transcription visible on screen while Siri/Voice responds",
+                checked = settings.alwaysShowRequest,
+                onCheckedChange = { checked ->
+                    onUpdateSiriParity(
+                        settings.siriPauseTime,
+                        settings.speakRateMultiplier,
+                        checked,
+                        settings.silentResponsesOnly,
+                        settings.autoSendMessages,
+                        settings.reduceInterruptionsMode,
+                        settings.excludedApps,
+                    )
+                },
+            )
+            SettingsSwitchRow(
+                title = "Prefer Silent Responses (Type to Siri Mode)",
+                subtitle = "Suppress automatic spoken playback unless Read Aloud or Voice Mode is explicit",
+                checked = settings.silentResponsesOnly,
+                onCheckedChange = { checked ->
+                    onUpdateSiriParity(
+                        settings.siriPauseTime,
+                        settings.speakRateMultiplier,
+                        settings.alwaysShowRequest,
+                        checked,
+                        settings.autoSendMessages,
+                        settings.reduceInterruptionsMode,
+                        settings.excludedApps,
+                    )
+                },
+            )
+            SettingsSwitchRow(
+                title = "Automatically Send Messages",
+                subtitle = "Skip extra SMS confirmation prompt when confidence is high",
+                checked = settings.autoSendMessages,
+                onCheckedChange = { checked ->
+                    onUpdateSiriParity(
+                        settings.siriPauseTime,
+                        settings.speakRateMultiplier,
+                        settings.alwaysShowRequest,
+                        settings.silentResponsesOnly,
+                        checked,
+                        settings.reduceInterruptionsMode,
+                        settings.excludedApps,
+                    )
+                },
+            )
+            SettingsSwitchRow(
+                title = "Reduce Interruptions Focus Mode",
+                subtitle = "Only urgent/time-sensitive alerts break through auto-announce and DND",
+                checked = settings.reduceInterruptionsMode,
+                onCheckedChange = { checked ->
+                    onUpdateSiriParity(
+                        settings.siriPauseTime,
+                        settings.speakRateMultiplier,
+                        settings.alwaysShowRequest,
+                        settings.silentResponsesOnly,
+                        settings.autoSendMessages,
+                        checked,
+                        settings.excludedApps,
+                    )
+                },
+            )
+
+            var newExcludedPkg by rememberSaveable { mutableStateOf("") }
+            Text(
+                text = "Excluded Apps (Hidden from Screen AI, Notifications & Context)",
+                style = MaterialTheme.typography.labelMedium,
+                color = TextSecondary,
+            )
+            OutlinedTextField(
+                value = newExcludedPkg,
+                onValueChange = { newExcludedPkg = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Package or app name (e.g. com.whatsapp)") },
+                singleLine = true,
+                colors = fieldColors(),
+            )
+            Button(
+                onClick = {
+                    val pkg = newExcludedPkg.trim()
+                    if (pkg.isNotEmpty()) {
+                        onUpdateSiriParity(
+                            settings.siriPauseTime,
+                            settings.speakRateMultiplier,
+                            settings.alwaysShowRequest,
+                            settings.silentResponsesOnly,
+                            settings.autoSendMessages,
+                            settings.reduceInterruptionsMode,
+                            settings.excludedApps + pkg,
+                        )
+                        newExcludedPkg = ""
+                    }
+                },
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = MidnightCard, contentColor = CyanAccent),
+                border = BorderStroke(1.dp, CyanAccent.copy(alpha = 0.5f)),
+            ) {
+                Text("Add Excluded App", fontWeight = FontWeight.SemiBold)
+            }
+            settings.excludedApps.sorted().forEach { pkg ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MidnightCard,
+                    border = BorderStroke(1.dp, MidnightBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(pkg, color = TextPrimary, style = MaterialTheme.typography.bodyMedium)
+                        IconButton(
+                            onClick = {
+                                onUpdateSiriParity(
+                                    settings.siriPauseTime,
+                                    settings.speakRateMultiplier,
+                                    settings.alwaysShowRequest,
+                                    settings.silentResponsesOnly,
+                                    settings.autoSendMessages,
+                                    settings.reduceInterruptionsMode,
+                                    settings.excludedApps - pkg,
+                                )
+                            },
+                        ) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove", tint = RoseRisk)
+                        }
+                    }
+                }
             }
         }
 

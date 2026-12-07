@@ -71,6 +71,10 @@ class PhoneAgentNotificationListener : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
+        val pkg = sbn.packageName.orEmpty()
+        val container = (applicationContext as? PhoneAgentApplication)?.container
+        val excluded = container?.currentSettings?.value?.excludedApps.orEmpty()
+        if (isPackageExcluded(pkg, resolveAppLabel(pkg), excluded)) return
         val snapshot = recordNotification(sbn)
         maybeAutoAnnounce(sbn, snapshot)
     }
@@ -99,7 +103,9 @@ class PhoneAgentNotificationListener : NotificationListenerService() {
         if (!isNew) return
 
         val container = (applicationContext as? PhoneAgentApplication)?.container ?: return
-        val mode = container.currentSettings.value.autoAnnounceNotifications
+        val settings = container.currentSettings.value
+        if (isPackageExcluded(snapshot.packageName, snapshot.appLabel, settings.excludedApps)) return
+        val mode = settings.autoAnnounceNotifications
         val shouldAnnounce = when (mode) {
             AutoAnnounceMode.ALWAYS -> true
             AutoAnnounceMode.HEADPHONES_ONLY ->
@@ -107,6 +113,10 @@ class PhoneAgentNotificationListener : NotificationListenerService() {
             AutoAnnounceMode.OFF -> false
         }
         if (!shouldAnnounce) return
+        if (settings.reduceInterruptionsMode) {
+            val vipNames = container.memoryStore.getUserProfile().relationships.values.toSet()
+            if (!isUrgentNotification(snapshot, vipNames)) return
+        }
 
         val header = listOf(snapshot.appLabel, snapshot.title)
             .filter { it.isNotBlank() }
@@ -118,7 +128,12 @@ class PhoneAgentNotificationListener : NotificationListenerService() {
             else -> snapshot.text
         }
         if (announcement.isNotBlank()) {
-            container.readAloudManager.enqueueAnnouncement(announcement, respectCallState = true)
+            val rate = settings.speakRateMultiplier
+            container.readAloudManager.enqueueAnnouncement(
+                text = announcement,
+                respectCallState = true,
+                speechRate = rate,
+            )
         }
     }
 
@@ -179,6 +194,11 @@ class PhoneAgentNotificationListener : NotificationListenerService() {
                 buffer.removeFirst()
             }
             buffer.addLast(snapshot)
+
+            if (historyBuffer.size >= MAX_HISTORY_SIZE) {
+                historyBuffer.removeFirst()
+            }
+            historyBuffer.addLast(snapshot)
         }
         return snapshot
     }
@@ -206,9 +226,11 @@ class PhoneAgentNotificationListener : NotificationListenerService() {
 
     companion object {
         private const val MAX_BUFFER_SIZE = 50
+        private const val MAX_HISTORY_SIZE = 150
         private const val MAX_DEDUPE_SIZE = 200
         private val lock = Any()
         private val buffer = ArrayDeque<NotificationSnapshot>(MAX_BUFFER_SIZE)
+        private val historyBuffer = ArrayDeque<NotificationSnapshot>(MAX_HISTORY_SIZE)
         private val replyHandles = ConcurrentHashMap<String, ReplyActionHandle>()
         private val dedupeLock = Any()
         private val recentDedupeQueue = ArrayDeque<String>(MAX_DEDUPE_SIZE)
@@ -223,11 +245,47 @@ class PhoneAgentNotificationListener : NotificationListenerService() {
         fun componentName(context: Context): ComponentName =
             ComponentName(context, PhoneAgentNotificationListener::class.java)
 
-        fun getRecentNotifications(limit: Int = 15): List<NotificationSnapshot> {
+        fun getRecentNotifications(limit: Int = 15, excludedApps: Set<String> = emptySet()): List<NotificationSnapshot> {
             if (limit <= 0) return emptyList()
             synchronized(lock) {
-                return buffer.asReversed().take(limit)
+                return buffer.asReversed()
+                    .filterNot { isPackageExcluded(it.packageName, it.appLabel, excludedApps) }
+                    .take(limit)
             }
+        }
+
+        fun getNotificationHistory(limit: Int = 60, excludedApps: Set<String> = emptySet()): List<NotificationSnapshot> {
+            if (limit <= 0) return emptyList()
+            synchronized(lock) {
+                val combined = (buffer + historyBuffer)
+                    .distinctBy { "${it.key}|${it.postTimeMs}" }
+                    .sortedByDescending { it.postTimeMs }
+                    .filterNot { isPackageExcluded(it.packageName, it.appLabel, excludedApps) }
+                return combined.take(limit)
+            }
+        }
+
+        fun isPackageExcluded(packageName: String, appLabel: String, excludedApps: Set<String>): Boolean {
+            if (excludedApps.isEmpty()) return false
+            val pkg = packageName.trim().lowercase()
+            val lbl = appLabel.trim().lowercase()
+            return excludedApps.any { ex ->
+                val clean = ex.trim().lowercase()
+                clean.isNotEmpty() && (pkg == clean || lbl == clean || pkg.contains(clean))
+            }
+        }
+
+        fun isUrgentNotification(snapshot: NotificationSnapshot, vipNames: Set<String> = emptySet()): Boolean {
+            val hay = "${snapshot.title} ${snapshot.text}".lowercase()
+            val urgentKeywords = listOf(
+                "urgent", "emergency", "911", "112", "otp", "verification code",
+                "two-factor", "security alert", "flight", "boarding", "gate ",
+                "arrived", "delivered", "out for delivery", "picked up", "pickup",
+                "missed call", "incoming call", "acil", "kod", "teslimat",
+            )
+            if (urgentKeywords.any { hay.contains(it) }) return true
+            if (vipNames.any { vip -> vip.isNotBlank() && hay.contains(vip.trim().lowercase()) }) return true
+            return snapshot.canReply && (hay.contains("?") || hay.contains("now") || hay.contains("please"))
         }
 
         fun replyToNotification(

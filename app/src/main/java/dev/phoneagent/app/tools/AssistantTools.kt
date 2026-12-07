@@ -56,6 +56,7 @@ class AssistantTools(
     private val screenCaptureManager: ScreenCaptureManager? = null,
     private val liveScreenFrameSink: ((ByteArray) -> Boolean)? = null,
     private val visionScreenAnalyzer: (suspend (ByteArray, String) -> String?)? = null,
+    private val relationshipResolver: ((String) -> String?)? = null,
 ) {
     fun getDeviceStatus(): ToolExecutionResult {
         val snapshot = contextCollector.collect(commandExecutor.status.value)
@@ -508,7 +509,8 @@ class AssistantTools(
         )
         if (!granted) return failureResult("READ_CONTACTS permission denied")
 
-        val needle = query.trim()
+        val rawNeedle = query.trim()
+        val needle = relationshipResolver?.invoke(rawNeedle) ?: rawNeedle
         val results = mutableListOf<JsonObject>()
         val projection = arrayOf(
             ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
@@ -779,7 +781,8 @@ class AssistantTools(
     suspend fun readNotifications(limit: Int = 15): ToolExecutionResult {
         val safeLimit = limit.coerceIn(1, 50)
         if (PhoneAgentNotificationListener.isConnected.value) {
-            val list = PhoneAgentNotificationListener.getRecentNotifications(safeLimit)
+            val excluded = settingsProvider().excludedApps
+            val list = PhoneAgentNotificationListener.getRecentNotifications(safeLimit, excludedApps = excluded)
             val items = buildJsonArray {
                 list.forEach { n ->
                     add(
@@ -829,6 +832,13 @@ class AssistantTools(
     }
 
     suspend fun seeScreen(question: String? = null): ToolExecutionResult {
+        val excluded = settingsProvider().excludedApps
+        val activePkg = PhoneAgentAccessibilityService.instance?.rootInActiveWindow?.packageName?.toString().orEmpty()
+        if (activePkg.isNotEmpty() &&
+            PhoneAgentNotificationListener.isPackageExcluded(activePkg, activePkg, excluded)
+        ) {
+            return failureResult("Active app '$activePkg' is blocked by Excluded Apps privacy settings.")
+        }
         val (displayWidthPx, displayHeightPx) = getDisplayDimensions()
         val manager = screenCaptureManager
         if (manager != null) {
@@ -899,6 +909,12 @@ class AssistantTools(
         val service = PhoneAgentAccessibilityService.instance
         if (service != null) {
             val (pkg, nodes) = service.captureScreenNodes(maxNodes.coerceIn(1, 500))
+            val activePkg = pkg.orEmpty()
+            if (activePkg.isNotEmpty() &&
+                PhoneAgentNotificationListener.isPackageExcluded(activePkg, activePkg, settingsProvider().excludedApps)
+            ) {
+                return failureResult("Active app '$activePkg' is blocked by Excluded Apps privacy settings.")
+            }
             val jsonNodes = buildJsonArray {
                 nodes.forEach { node ->
                     add(
@@ -1426,7 +1442,9 @@ class AssistantTools(
     }
 
     private fun resolvePhoneNumber(target: String): String? {
-        val trimmed = target.trim()
+        val raw = target.trim()
+        val resolvedAlias = relationshipResolver?.invoke(raw) ?: raw
+        val trimmed = resolvedAlias.trim()
         if (trimmed.any { it.isDigit() } && !trimmed.any { it.isLetter() }) {
             return trimmed
         }

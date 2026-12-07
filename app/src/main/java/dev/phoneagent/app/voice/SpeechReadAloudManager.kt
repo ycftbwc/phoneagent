@@ -75,7 +75,11 @@ class SpeechReadAloudManager(context: Context) {
         }
     }
 
-    fun enqueueAnnouncement(text: String, respectCallState: Boolean = true) {
+    fun enqueueAnnouncement(
+        text: String,
+        respectCallState: Boolean = true,
+        speechRate: Float = 1.0f,
+    ) {
         val clean = sanitizeSpeechText(text)
         if (clean.isEmpty()) return
 
@@ -89,7 +93,7 @@ class SpeechReadAloudManager(context: Context) {
 
         val utteranceId = "announce_${System.currentTimeMillis()}"
         ensureInit { engine ->
-            engine.setSpeechRate(1.0f)
+            engine.setSpeechRate(speechRate.coerceIn(0.6f, 2.0f))
             engine.speak(clean.take(3900), TextToSpeech.QUEUE_ADD, null, utteranceId)
         }
     }

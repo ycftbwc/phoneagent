@@ -154,6 +154,28 @@ class PhoneAgentContainer(context: Context) {
                 ).text
             }
         },
+        textGenerator = { prompt ->
+            val key = settingsRepository.getApiKey()?.trim().orEmpty()
+            if (key.isEmpty()) null
+            else {
+                runCatching {
+                    textAgent.runTurn(
+                        apiKey = key,
+                        model = currentSettings.value.textModel,
+                        userMessage = prompt,
+                        thinkingLevel = "low",
+                        toolDispatcher = null,
+                        maxSteps = 1,
+                    ).text
+                }.getOrNull()
+            }
+        },
+        onUpdateExcludedApps = { next ->
+            settingsRepository.update { it.copy(excludedApps = next) }
+        },
+        onToggleReduceInterruptions = { enabled ->
+            settingsRepository.update { it.copy(reduceInterruptionsMode = enabled) }
+        },
     )
     val voiceAudioEngine = VoiceAudioEngine(appContext)
 
